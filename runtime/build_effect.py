@@ -40,6 +40,7 @@ from ..fx.params import (
     fx_overridden_params,
     fx_structural_params,
 )
+from ..nodes.stage_bodies import mme_group_effect_frames
 from ..nodes.standard_groups import mme_save_core_library
 from ..nodes.user_frames import mme_clear_stash, mme_stash_pass, mme_unstash_pass
 from .build_pass import mme_build_pass
@@ -84,6 +85,7 @@ from .visibility import (
     mme_restore_visibility,
 )
 from .vs_eval import mme_self_tr_globals
+
 
 
 # Writes the user library once; a sync holds the writes back with library_batch and saves a single time when it ends, so ten new
@@ -213,7 +215,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             if old is not None:
                 mme_stash_pass(old)
             try:
-                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene)
+                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene, pass_key=key)
             except Exception as error:
                 if old is not None:
                     mme_unstash_pass(old)
@@ -264,6 +266,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                 mme_drop_pass_bake(old)
                 remove_accessory_children_single(old)
                 report["removed"] += 1
+        mme_group_effect_frames(runtime)
     finally:
         if owns:
             mme_progress_end()

@@ -5,8 +5,50 @@ from ..fx.semantics import (
 )
 from .core_library import mme_core_group
 from .geo_scene import MmeGeoSceneCore
+from .geo_split import MME_ATTRIBUTE_TYPES
+from .layout import mme_layout
 from .names import mme_group_name
 from .socket import MmeSock
+
+
+MME_SAMPLE_SOCKET_TYPES = dict(MME_ATTRIBUTE_TYPES.values())
+
+
+def mme_named_sample_group(data_type, domain, clamp):
+    key = f"core:named_sample:GN:{data_type}:{domain}:{int(clamp)}:v{MME_CORE_VERSION}"
+
+    def build(group):
+        interface = group.interface
+        for name, kind in (("Geometry", "Geometry"), ("Name", "String"), ("Index", "Int")):
+            interface.new_socket(name, in_out="INPUT", socket_type="NodeSocket" + kind)
+        interface.new_socket("Value", in_out="OUTPUT", socket_type=MME_SAMPLE_SOCKET_TYPES[data_type])
+        inputs = group.nodes.new("NodeGroupInput")
+        reader = group.nodes.new("GeometryNodeInputNamedAttribute")
+        reader.data_type = data_type
+        sample = group.nodes.new("GeometryNodeSampleIndex")
+        sample.data_type = data_type
+        sample.domain = domain
+        sample.clamp = clamp
+        output = group.nodes.new("NodeGroupOutput")
+        group.links.new(inputs.outputs["Name"], reader.inputs["Name"])
+        group.links.new(reader.outputs["Attribute"], sample.inputs["Value"])
+        for name in ("Geometry", "Index"):
+            group.links.new(inputs.outputs[name], sample.inputs[name])
+        group.links.new(sample.outputs["Value"], output.inputs["Value"])
+        mme_layout(group, {}, [])
+
+    name = mme_group_name("Sample Named Attribute at Index", "GN", key)
+    return mme_core_group(name, "GeometryNodeTree", key, build)
+
+
+def mme_sample_named_attribute(S, geometry, attribute, index, data_type, label, *, domain="POINT", clamp=False):
+    node = S.group_node(mme_named_sample_group(data_type, domain, clamp), label,
+                        {"Geometry": geometry, "Index": index})
+    if isinstance(attribute, str):
+        node.inputs["Name"].default_value = attribute
+    else:
+        S.link(attribute, node.inputs["Name"])
+    return node.outputs["Value"]
 
 
 # The full scene builder: MmeGeoSceneCore plus the shared MMD matrix, camera and light groups. It lives next
@@ -151,7 +193,7 @@ def mme_geo_light_group():
 # Shared group: clip-space vertex-shader output back to object space with a 'culled' flag (the node version of
 # fx_clip_to_world).
 def mme_geo_clip_group():
-    key = "core:clip:GN:v%d" % MME_CORE_VERSION
+    key = "core:clip:GN:float32:v%d" % MME_CORE_VERSION
 
     def build(group):
         S = mme_geo_group_scene(group)

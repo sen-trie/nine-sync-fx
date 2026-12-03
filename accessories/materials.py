@@ -1,11 +1,15 @@
 import bpy
 
+X_MATERIAL = "ninesync_x_material"
+X_BASE_TEXTURE = "ninesync_x_base_texture"
+
 from ..common.constants import ACCESSORY_FADE_PROP
 from ..common.log import log
 from ..common.scene_utils import (
     node_input,
     node_socket,
 )
+from ..nodes.layout import mme_compact_layout
 from ..xfile.textures import resolve_x_texture
 
 
@@ -86,12 +90,36 @@ def make_additive(mat, nodes, links, color, alpha):
     mat.surface_render_method = "BLENDED"
 
 
+def layout_x_material(tree):
+    """Arrange imported surface nodes from texture and opacity inputs to output."""
+    for node in tree.nodes:
+        if node.type == "TEX_IMAGE" and node.get(X_BASE_TEXTURE):
+            node.label = "Base Texture"
+        elif node.type == "ATTRIBUTE" and node.attribute_name == ACCESSORY_FADE_PROP:
+            node.label = "Accessory Fade (1 - Tr)"
+            for link in node.outputs["Fac"].links:
+                keep = link.to_node
+                if keep.type == "MATH" and keep.operation == "SUBTRACT":
+                    keep.label = "Accessory Opacity (Tr)"
+                    for output in keep.outputs[0].links:
+                        if output.to_node.type == "MATH" and output.to_node.operation == "MULTIPLY":
+                            output.to_node.label = "Surface Alpha × Opacity"
+        elif node.type == "MIX" and node.blend_type == "MULTIPLY":
+            node.label = "Multiply Color"
+    mme_compact_layout(tree, {}, ())
+
+
 # Principled material from a .x material: diffuse becomes base colour and alpha; specular level comes from the
 # material's specular, roughness is fixed and emission is weak.
 # Texture and sphere entries are split on '*' (MMD stores several), sphere maps only when enabled, and any
 # alpha or texture switches the material to blended.
 def build_x_material(name, xmat, folder, settings, additive=False):
     mat = bpy.data.materials.new(name)
+    # Retain the source values that Principled cannot represent reversibly.
+    # The numeric FX renderer reads these alongside the editable base color.
+    mat[X_MATERIAL] = dict(power=float(xmat.power), specular=list(xmat.specular), emissive=list(xmat.emissive))
+    if not xmat.assigned:
+        mat[X_MATERIAL]['unassigned'] = True
     tree = mat.node_tree
     nodes, links = tree.nodes, tree.links
     bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -136,6 +164,7 @@ def build_x_material(name, xmat, folder, settings, additive=False):
             log.warning("texture not found for %s: %s", name, plain[0])
         else:
             texture = nodes.new("ShaderNodeTexImage")
+            texture[X_BASE_TEXTURE] = True
             texture.image = bpy.data.images.load(found, check_existing=True)
             color_socket = texture.outputs["Color"]
             links.new(texture.outputs["Alpha"], alpha)
@@ -174,4 +203,5 @@ def build_x_material(name, xmat, folder, settings, additive=False):
             tint.outputs[0].default_value = (r, g, b, 1.0)
             color_socket = tint.outputs[0]
         make_additive(mat, nodes, links, color_socket, faded)
+    layout_x_material(tree)
     return mat

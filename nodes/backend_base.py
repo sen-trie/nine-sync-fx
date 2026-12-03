@@ -1,4 +1,6 @@
 import math
+from ctypes import c_float
+
 import numpy as np
 
 from ..fx.errors import FxUnsupported
@@ -6,6 +8,8 @@ from ..fx.interp.numpy_backend import FxNumpyBackend
 from ..fx.text import MME_LABEL_LIMIT
 from .backend_groups import MmeGroupCalls
 from .layout import (
+    mme_compact_layout,
+    mme_consolidate_inputs,
     mme_layout,
     mme_prune_tree,
 )
@@ -48,6 +52,8 @@ MME_MATH_LABELS = {
 # Identical operations are cached to share nodes, and statements are recorded so the layout can group nodes by
 # source line.
 class MmeTreeBackend(MmeGroupCalls):
+    resolved_math = None
+    compact_layout = False
     vectorized = False
     wants_text = True
     separate_color = "ShaderNodeSeparateColor"
@@ -71,6 +77,7 @@ class MmeTreeBackend(MmeGroupCalls):
         self.boolish = set()
         self.input_nodes = []
         self.input_owner = {}
+        self.input_portals = {}
 
     # Starts a new layout block labelled with the HLSL statement that follows; nodes created next belong to
     # that block.
@@ -181,10 +188,23 @@ class MmeTreeBackend(MmeGroupCalls):
         return result
 
     def math(self, op, *args, boolish=False):
+        # Use the precision of a Blender Math socket for its constants and
+        # cache key. Constant-only HLSL expressions still fold at interpreter precision.
+        args = tuple(arg if isinstance(arg, MmeSock) else c_float(arg).value for arg in args)
+        if op == "MULTIPLY":
+            a, b = args
+            if b == 1.0 and isinstance(a, MmeSock) and a.socket.type == "VALUE":
+                return a
+            if a == 1.0 and isinstance(b, MmeSock) and b.socket.type == "VALUE":
+                return b
         key = ("math", op) + tuple(self.key(a) for a in args)
         found = self.cache.get(key)
         if found is not None:
             return found
+        if self.resolved_math is not None:
+            resolved = self.resolved_math(self, op, args)
+            if resolved is not None:
+                return self.remember(key, resolved.socket, boolish)
         node = self.new("ShaderNodeMath")
         node.operation = op
         if op == "COMPARE":
@@ -250,6 +270,12 @@ class MmeTreeBackend(MmeGroupCalls):
             return 0.0
         both = self.key(a) in self.boolish and self.key(b) in self.boolish
         return self.math("MULTIPLY", *self.ordered(a, b), boolish=both)
+
+    def mad(self, a, b, c):
+        folded = self.fold(self.np.mad, a, b, c)
+        if folded is not None:
+            return folded
+        return self.math("MULTIPLY_ADD", a, b, c)
 
     def div(self, a, b):
         folded = self.fold(self.np.div, a, b)
@@ -415,15 +441,19 @@ class MmeTreeBackend(MmeGroupCalls):
 
     # Group input socket by key, created once; auto-named inputs are renamed later by tag() once the HLSL name
     # is known.
-    def new_input(self, key, socket_type="NodeSocketFloat", label=None):
+    def new_input(self, key, socket_type="NodeSocketFloat", label=None, *, portal=None):
         found = self.inputs.get(key)
         if found is not None:
             return found
         item = self.tree.interface.new_socket(label or key, in_out="INPUT", socket_type=socket_type)
         if label is None:
             self.auto_named.add(item.identifier)
-        node = self.new("NodeGroupInput")
-        self.input_nodes.append(node)
+        node = self.input_portals.get(portal)
+        if node is None:
+            node = self.new("NodeGroupInput")
+            self.input_nodes.append(node)
+            if portal is not None:
+                self.input_portals[portal] = node
         socket = next(s for s in node.outputs if s.identifier == item.identifier)
         result = MmeSock(socket)
         self.inputs[key] = result
@@ -440,7 +470,7 @@ class MmeTreeBackend(MmeGroupCalls):
 
     # Creates the group output, removes nodes that do not feed it and group inputs that ended up unused, hides
     # unlinked sockets and lays the nodes out.
-    def finish(self, outputs):
+    def finish(self, outputs, *, refine_columns=False, align_ports=False):
         output = self.new("NodeGroupOutput")
         self.block_of[output.name] = "out"
         existing = {}
@@ -452,6 +482,10 @@ class MmeTreeBackend(MmeGroupCalls):
             if item is None:
                 item = self.tree.interface.new_socket(name, in_out="OUTPUT", socket_type=socket_type)
             target = next(s for s in output.inputs if s.identifier == item.identifier)
+            if isinstance(value, (list, tuple)) and socket_type == "NodeSocketVector":
+                source = self.vector_source(value)
+                if source is not None:
+                    value = source
             if isinstance(value, (list, tuple)):
                 combine = self.new(self.combine_color if socket_type == "NodeSocketColor" else "ShaderNodeCombineXYZ")
                 self.block_of[combine.name] = "out"
@@ -464,10 +498,13 @@ class MmeTreeBackend(MmeGroupCalls):
                 target.default_value = float(value)
                 item.default_value = float(value)
         mme_prune_tree(self.tree, output)
+        packed = self.pack_vector_math()
+        if self.bypass_vector_round_trips() or packed:
+            mme_prune_tree(self.tree, output)
         alive = {n.name for n in self.tree.nodes}
         for key in list(self.inputs):
             node_name, identifier = self.input_owner[key]
-            if node_name not in alive:
+            if node_name not in alive or not self.inputs[key].socket.is_linked:
                 item = self.input_items.pop(identifier, None)
                 if item is not None:
                     self.tree.interface.remove(item)
@@ -476,5 +513,16 @@ class MmeTreeBackend(MmeGroupCalls):
             if node.bl_idname == "NodeGroupInput":
                 for socket in node.outputs:
                     socket.hide = not socket.is_linked
-        mme_layout(self.tree, self.block_of, self.blocks)
+        if self.compact_layout:
+            mme_compact_layout(self.tree, self.block_of, self.blocks, refine_columns=refine_columns,
+                               align_ports=align_ports)
+        else:
+            mme_layout(self.tree, self.block_of, self.blocks)
+            moved = mme_consolidate_inputs(self.tree)
+            for key, (node_name, identifier) in self.input_owner.items():
+                node = moved.get(node_name)
+                if key in self.inputs and node is not None:
+                    socket = next(s for s in node.outputs if s.identifier == identifier)
+                    self.inputs[key] = MmeSock(socket)
+                    self.input_owner[key] = (node.name, identifier)
         return output

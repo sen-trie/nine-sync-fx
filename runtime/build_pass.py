@@ -142,7 +142,7 @@ def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyi
 # show, simplifies strips, then builds either
 # Geometry Nodes (the vertex shader as nodes) or, for 'PYTHON' and for shaders nodes cannot express, a mesh
 # evaluated by numpy each frame.
-def mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend="GEONODES", scene=None):
+def mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend="GEONODES", scene=None, *, pass_key=None):
     scene = scene or bpy.context.scene
     runtime.memory_budget = getattr(scene.ninesync_fx, "mme_memory_budget", "BALANCED")
     analysis_started = time.time()
@@ -245,10 +245,10 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
             split = bool(getattr(scene.ninesync_fx, "mme_particle_split", True))
             order_free = mme_blend_mode(draw.fx_pass.states) in MME_ORDER_FREE_MODES
             instanced = (affine, mat, mme_instanced_material(mat, affine, owner), order_free) if affine is not None and not sprites else None
-            tree, drivers, defaults, node_count = mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_attrs, scene, bool(empty_reason), sprites, split, instanced)
+            tree, drivers, defaults, node_count = mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_attrs, scene, bool(empty_reason), sprites, split, instanced, pass_key=pass_key)
         except FxError as error:
             log.warning("effect pass %s: vertex shader cannot run in Geometry Nodes (%s); using the Python backend", label, error)
-            return mme_build_pass(runtime, draw, state, root, collection, unit, density, label, "PYTHON", scene)
+            return mme_build_pass(runtime, draw, state, root, collection, unit, density, label, "PYTHON", scene, pass_key=pass_key)
         positions = runtime.positions[src_one]
         mesh = mme_build_mesh(label, positions @ MME_SWAP3.T, faces)
         mme_set_attribute(mesh, MME_ATTR_SRC, src_one, "INT")

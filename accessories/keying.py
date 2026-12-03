@@ -114,7 +114,7 @@ def keying_decision(root, record, source, settings):
         return True, "", None
     if record.get("settings") != settings:
         if state == "edited":
-            return False, "import scale or parent bones changed, but the keys were edited in Blender, so they are kept; delete the accessory's action to re-key it", "warning"
+            return False, "accessory import settings changed and the keys were edited in Blender, so they are kept", "warning"
         return True, "", None
     if state == "edited":
         return False, "PMM unchanged; your edits in Blender are kept", "info"
@@ -172,7 +172,10 @@ def write_root_keys(root, acc, keys, unit, influence, extra):
     root["mme_si"] = float(first.scale)
     action = bpy.data.actions.new(ACTION_PREFIX + "Acc_" + short_name(acc.name, 40))
     transforms, props = root_curves(keys, unit)
-    write_curves(root, action, transforms, "LINEAR", "Object Transforms")
+    stepped = [curve for curve in transforms if curve[0] in ("location", "rotation_euler")]
+    scales = [curve for curve in transforms if curve[0] == "scale"]
+    write_curves(root, action, stepped, "CONSTANT", "Object Transforms")
+    write_curves(root, action, scales, "LINEAR", "Object Transforms")
     write_curves(root, action, props + [(path, 0, frames, values) for path, frames, values in extra], "LINEAR")
     write_curves(root, action, [(path, 0, frames, values) for path, frames, values in influence], "CONSTANT")
     restore_points(kept)
@@ -219,7 +222,7 @@ def key_accessory(root, acc, unit, shown=True, parent_signature=None, influence=
     mme_link_visibility(root)
     keys = list({k.frame: k for k in sorted(acc.keys, key=lambda k: k.frame)}.values())
     source = accessory_keys_fingerprint(keys, shown, extra)
-    settings = json.dumps([round(float(unit), 6), parent_signature])
+    settings = json.dumps([round(float(unit), 6), parent_signature, "stepped-location-rotation"])
     record = accessory_record(root)
     write, message, level = keying_decision(root, record, source, settings)
     if message:

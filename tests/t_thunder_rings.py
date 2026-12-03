@@ -24,7 +24,7 @@ print("both edges of a culled run kept:", all(k in kept for k in (99, 100, 899, 
 all_culled = np.ones((1, 2, rows, 2), dtype=bool)
 print("all culled, ends only:", strips.mme_simplify_rows(params, pos, var, all_culled, 0.0005) == [0, rows - 1])
 
-src = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.REPO, "debug-src"))
+src = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.fixtures(), "Thunder"))
 if os.path.isfile(os.path.join(src, "Thunder_lv2.fx")):
     limits = {"lv2": 40000, "lv2_2": 40000}
     for which, limit in limits.items():

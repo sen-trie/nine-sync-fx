@@ -12,16 +12,12 @@ from ..common.constants import (
     MME_ATTR_UV,
     MME_LOOP_PREFIX,
 )
-from .geo_groups import mme_geo_clip_group
+from .geo_groups import mme_geo_clip_group, mme_sample_named_attribute
 from .material_instanced import MME_AFFINE_FEATURES
 from .names import mme_affine_name
 from .socket import MmeSock
 
 MME_AFFINE_SIZES = {"p": 3, "n": 3, "uv": 2}
-MME_ATTR_WEIGHT = "mme_w"
-MME_ATTR_COLUMN = "mme_col"
-
-
 def mme_index_switch(S, index, values, data_type, label):
     node = S.node("GeometryNodeIndexSwitch", label)
     node.data_type = data_type
@@ -77,18 +73,25 @@ def mme_instanced_branch(S, source, points, plan, wire, varyings, loop_attrs, un
     pick = mme_index_switch(S, index.outputs[0], refs, "INT", "source vertex of each reference")
     geometry = ring.outputs[0]
     for name, data_type in ((MME_ATTR_POS, "FLOAT_VECTOR"), (MME_ATTR_NRM, "FLOAT_VECTOR"), (MME_ATTR_UV, "FLOAT_VECTOR"), (MME_ATTR_SRC, "INT")):
-        sample = S.node("GeometryNodeSampleIndex", name, data_type=data_type, domain="POINT")
-        S.link(source, sample.inputs["Geometry"])
-        S.link(mme_reader(S, name, data_type), sample.inputs["Value"])
-        S.link(pick, sample.inputs["Index"])
-        geometry = mme_store(S, geometry, name, sample.outputs["Value"], data_type, "POINT")
-    made = []
+        value = mme_sample_named_attribute(S, source, name, pick, data_type, name)
+        geometry = mme_store(S, geometry, name, value, data_type, "POINT")
+    # Weights belong to the private reference mesh. Capture them on that mesh
+    # before Index changes during instancing and realization. Only the averaged
+    # coefficients are exported as named attributes for the material.
+    weights = S.node("GeometryNodeCaptureAttribute", "Reference vertex weights", domain="POINT")
+    S.link(geometry, weights.inputs["Geometry"])
+    fields = {}
 
-    def weight(geometry, values, data_type):
-        name = "%s%d" % (MME_ATTR_WEIGHT, len(made))
-        made.append(name)
-        switch = mme_index_switch(S, index.outputs[0], values, data_type, "weights " + name)
-        return mme_store(S, geometry, name, switch, "FLOAT_VECTOR" if data_type == "VECTOR" else "FLOAT", "POINT"), name
+    def weight(values, data_type):
+        key = (data_type, tuple(values))
+        if key not in fields:
+            name = "Weight %d" % (len(fields) + 1)
+            switch = mme_index_switch(S, index.outputs[0], values, data_type, name)
+            item = weights.capture_items.new(data_type, name)
+            S.link(switch, weights.inputs[item.name])
+            # Capture sockets are resolved after all items have been created.
+            fields[key] = item.name
+        return fields[key]
 
     jobs = []
     for name in varyings:
@@ -99,17 +102,16 @@ def mme_instanced_branch(S, source, points, plan, wire, varyings, loop_attrs, un
             size = MME_AFFINE_SIZES[block]
             rows = [matrix[row + k] if k < size else np.zeros(count) for k in range(3)]
             row += size
-            geometry, attr = weight(geometry, [(float(rows[0][j]), float(rows[1][j]), float(rows[2][j])) for j in range(count)], "VECTOR")
+            attr = weight([(float(rows[0][j]), float(rows[1][j]), float(rows[2][j])) for j in range(count)], "VECTOR")
             jobs.append((mme_affine_name(name, block), name, attr, True))
-        geometry, attr = weight(geometry, [float(matrix[row][j]) for j in range(count)], "FLOAT")
+        attr = weight([float(matrix[row][j]) for j in range(count)], "FLOAT")
         jobs.append((mme_affine_name(name, "k"), name, attr, False))
     columns = []
     for k in range(4):
-        geometry, attr = weight(geometry, [float(plan.position[k][j]) * count for j in range(count)], "FLOAT")
-        columns.append(attr)
+        columns.append(weight([float(plan.position[k][j]) * count for j in range(count)], "FLOAT"))
     spread = S.node("GeometryNodeInstanceOnPoints", "reference face on every particle")
     S.link(points, spread.inputs["Points"])
-    S.link(geometry, spread.inputs["Instance"])
+    S.link(weights.outputs["Geometry"], spread.inputs["Instance"])
     realize = S.node("GeometryNodeRealizeInstances")
     S.link(spread.outputs[0], realize.inputs[0])
     vs = wire()
@@ -126,37 +128,44 @@ def mme_instanced_branch(S, source, points, plan, wire, varyings, loop_attrs, un
     def captured(target, socket, vector):
         item = capture.capture_items.new("VECTOR" if vector else "FLOAT", target)
         S.link(socket, capture.inputs[item.name])
-        products.append((target, capture.outputs[item.name], "FLOAT_VECTOR" if vector else "FLOAT"))
+        return capture.outputs[item.name]
 
     for target, name, attr, vector in jobs:
         if vector:
             node = S.node("ShaderNodeVectorMath", target, operation="SCALE")
-            S.link(mme_reader(S, attr, "FLOAT_VECTOR"), node.inputs[0])
+            S.link(weights.outputs[attr], node.inputs[0])
             S.link(vs.outputs[name], node.inputs["Scale"])
-            captured(target, node.outputs["Vector"], True)
+            products.append((target, captured(target, node.outputs["Vector"], True), "FLOAT_VECTOR"))
         else:
             node = S.node("ShaderNodeMath", target, operation="MULTIPLY")
-            S.link(mme_reader(S, attr, "FLOAT"), node.inputs[0])
+            S.link(weights.outputs[attr], node.inputs[0])
             S.link(vs.outputs[name], node.inputs[1])
-            captured(target, node.outputs[0], False)
+            products.append((target, captured(target, node.outputs[0], False), "FLOAT"))
+    transform_fields = []
     for k, attr in enumerate(columns):
         node = S.node("ShaderNodeVectorMath", "transform column %d" % (k + 1), operation="SCALE")
         S.link(clip.outputs["Position"], node.inputs[0])
-        S.link(mme_reader(S, attr, "FLOAT"), node.inputs["Scale"])
-        captured("%s%d" % (MME_ATTR_COLUMN, k), node.outputs["Vector"], True)
-    culled = S.node("ShaderNodeMath", "culled as 0/1", operation="ADD")
-    S.link(clip.outputs["Culled"], culled.inputs[0])
-    culled.inputs[1].default_value = 0.0
-    captured(MME_ATTR_CULL, culled.outputs[0], False)
-    geometry = capture.outputs[0]
+        S.link(weights.outputs[attr], node.inputs["Scale"])
+        transform_fields.append(captured("Column %d" % (k + 1), node.outputs["Vector"], True))
+    # Float conversion precedes averaging so any culled reference contributes.
+    culled_field = captured("Culled", clip.outputs["Culled"], False)
     T.statement("Per particle: the face average of the weighted results")
+    # Capture on faces explicitly before Mesh to Points changes the domain.
+    # These fields are consumed only by this branch's transform and cull.
+    averages = S.node("GeometryNodeCaptureAttribute", "Average transform and cull per face", domain="FACE")
+    S.link(capture.outputs["Geometry"], averages.inputs["Geometry"])
+    for k, socket in enumerate(transform_fields, 1):
+        item = averages.capture_items.new("VECTOR", "Column %d" % k)
+        S.link(socket, averages.inputs[item.name])
+    item = averages.capture_items.new("FLOAT", "Culled")
+    S.link(culled_field, averages.inputs[item.name])
+    geometry = averages.outputs["Geometry"]
     for target, socket, data_type in products:
         geometry = mme_store(S, geometry, target, socket, data_type, "FACE")
     for name in loop_attrs:
         geometry = mme_store(S, geometry, name, S.cache.get(("loopvar", name[len(MME_LOOP_PREFIX):]), 0.0), "FLOAT", "FACE")
     for name in (MME_ATTR_POS, MME_ATTR_NRM, MME_ATTR_UV, MME_ATTR_SRC, MME_ATTR_INST, MME_ATTR_POINT):
         geometry = mme_remove(S, geometry, name)
-    geometry = mme_remove(S, geometry, MME_ATTR_WEIGHT + "*", True)
     centres = S.node("GeometryNodeMeshToPoints", "one point per particle", mode="FACES")
     S.link(geometry, centres.inputs["Mesh"])
     T.statement("Instances with the source mesh and the instanced material")
@@ -168,7 +177,7 @@ def mme_instanced_branch(S, source, points, plan, wire, varyings, loop_attrs, un
     S.link(mesh.outputs[0], instances.inputs["Instance"])
     geometry = instances.outputs[0]
     T.statement("Instance transform from the averaged columns, at the particle point")
-    cols = [mme_reader(S, "%s%d" % (MME_ATTR_COLUMN, k), "FLOAT_VECTOR") for k in range(4)]
+    cols = [averages.outputs["Column %d" % k] for k in range(1, 5)]
     offset = S.vec_node("ADD", cols[3], S.node("GeometryNodeInputPosition").outputs[0], "plus the particle point")
     comps = []
     for k, column in enumerate(cols[:3] + [offset]):
@@ -180,9 +189,8 @@ def mme_instanced_branch(S, source, points, plan, wire, varyings, loop_attrs, un
     T.statement("Drop particles with a culled reference vertex")
     drop = S.node("GeometryNodeDeleteGeometry", "culled particles", domain="INSTANCE", mode="ALL")
     S.link(geometry, drop.inputs["Geometry"])
-    T.feed(drop.inputs["Selection"], T.cmp(">", MmeSock(mme_reader(S, MME_ATTR_CULL, "FLOAT")), 0.0))
-    geometry = mme_remove(S, drop.outputs[0], MME_ATTR_CULL)
-    return mme_remove(S, geometry, MME_ATTR_COLUMN + "*", True)
+    T.feed(drop.inputs["Selection"], T.cmp(">", MmeSock(averages.outputs["Culled"]), 0.0))
+    return drop.outputs[0]
 
 
 # The MMD-order output of an instanced pass: its instances realized back into one mesh. The particles and their
@@ -196,10 +204,13 @@ def mme_ordered_branch(S, instances, plan, varyings, material):
     realize = S.node("GeometryNodeRealizeInstances", "particles in draw order")
     S.link(instances, realize.inputs[0])
     geometry = realize.outputs[0]
+    features = {}
     for name in varyings:
         value = mme_reader(S, mme_affine_name(name, "k"), "FLOAT")
         for block in plan.channels[name]:
-            dot = S.vec_node("DOT_PRODUCT", mme_reader(S, mme_affine_name(name, block), "FLOAT_VECTOR"), mme_reader(S, MME_AFFINE_FEATURES[block], "FLOAT_VECTOR"))
+            if block not in features:
+                features[block] = mme_reader(S, MME_AFFINE_FEATURES[block], "FLOAT_VECTOR")
+            dot = S.vec_node("DOT_PRODUCT", mme_reader(S, mme_affine_name(name, block), "FLOAT_VECTOR"), features[block])
             add = S.node("ShaderNodeMath", "%s x %s" % (name, block), operation="ADD")
             S.link(value, add.inputs[0])
             S.link(dot, add.inputs[1])

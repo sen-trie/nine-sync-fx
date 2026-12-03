@@ -127,7 +127,7 @@ os.utime(fx_file, ns=(1, 2))
 check("pass key changes with the effect file", cache_mod.mme_sample_pass_key(runtime, draw, src, rows, 4, 1.0, 2) != base)
 shutil.rmtree(folder, ignore_errors=True)
 
-lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.REPO, "debug-src"))
+lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.fixtures(), "Thunder"))
 X, FXF = os.path.join(lv2, "Thunder_lv2.x"), os.path.join(lv2, "Thunder_lv2.fx")
 if os.path.isfile(X) and os.path.isfile(FXF):
     cache = cache_mod.mme_sample_cache

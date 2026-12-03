@@ -251,7 +251,7 @@ built = std.mme_build_standard_groups(force=True)
 count = std.mme_save_core_library()
 reread = store.mme_library_read(user)
 check("rebuild standard: saved to the user library", built > 0 and count >= built and reread.version == V)
-for name in ["core:camera:GN:v%d" % V, "core:clip:GN:v%d" % V]:
+for name in ["core:camera:GN:v%d" % V, "core:clip:GN:float32:v%d" % V]:
     check("rebuild standard: holds " + name, name in reread.keys())
 clear_groups()
 mb.mme_group_stats_reset()

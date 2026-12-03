@@ -17,7 +17,7 @@ def check(label, ok):
         failed.append(label)
 
 
-lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.REPO, "debug-src"))
+lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.fixtures(), "Thunder"))
 if not (os.path.isfile(os.path.join(lv2, "Thunder_lv2.fx")) and os.path.isfile(os.path.join(lv2, "Thunder_lv2.x"))):
     print("Thunder lv2 not found; set NINESYNC_THUNDER_LV2 to run the alpha gate cache test")
     print("FAILED: none")

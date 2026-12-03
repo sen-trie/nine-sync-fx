@@ -34,12 +34,12 @@ def mme_core_names():
 # Appends one group from the library. A same-named group in the file is renamed out of the way, and a result
 # whose key differs
 # (an older version of the group) is thrown away so the caller rebuilds it.
-def mme_core_append(name, key):
+def mme_core_append(name, key, validate=None):
     mme_library_sync()
     if name not in mme_core_names():
         return None
     blocking = bpy.data.node_groups.get(name)
-    if blocking is not None:
+    if blocking is not None and validate is None:
         blocking.name = name + " (stale)"
     try:
         with bpy.data.libraries.load(mme_core_path(), link=False) as (_source, target):
@@ -50,7 +50,7 @@ def mme_core_append(name, key):
     loaded = target.node_groups[0] if target.node_groups else None
     if loaded is None:
         return None
-    if loaded.get(MME_KEY_PROP) != key:
+    if loaded.get(MME_KEY_PROP) != key or (validate is not None and not validate(loaded)):
         bpy.data.node_groups.remove(loaded)
         return None
     for group in bpy.data.node_groups:
@@ -62,17 +62,22 @@ def mme_core_append(name, key):
 # Single entry point for shared groups, looked up by content key: already used in this file, then appended
 # from the library, then built with 'build'.
 # The stats counters show which of the three happened.
-def mme_core_group(name, tree_type, key, build):
+def mme_core_group(name, tree_type, key, build, *, validate=None):
+    def compatible(group):
+        return (group is not None and group.get(MME_KEY_PROP) == key
+                and group.bl_idname == tree_type and group.library is None
+                and (validate is None or validate(group)))
+
     found = _mme_groups.get(key)
     group = bpy.data.node_groups.get(found) if found else None
-    if group is not None and group.get(MME_KEY_PROP) == key and group.bl_idname == tree_type:
+    if compatible(group):
         return group
     for group in bpy.data.node_groups:
-        if group.get(MME_KEY_PROP) == key and group.bl_idname == tree_type and group.library is None:
+        if compatible(group):
             _mme_groups[key] = group.name
             _mme_core["stats"]["file"] += 1
             return group
-    group = None if _mme_core.get("skip_library") else mme_core_append(name, key)
+    group = None if _mme_core.get("skip_library") else mme_core_append(name, key, validate)
     if group is not None and group.bl_idname == tree_type:
         _mme_groups[key] = group.name
         _mme_core["stats"]["library"] += 1

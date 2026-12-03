@@ -131,7 +131,7 @@ check("random token soups parse the same", fuzz_same == 3000)
 print("random token soups: %d of 3000 the same" % fuzz_same)
 
 files = sorted(set(glob.glob(os.path.join(paths.HERE, "fixtures", "**", "*.x"), recursive=True)))
-lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.REPO, "debug-src"))
+lv2 = os.environ.get("NINESYNC_THUNDER_LV2", os.path.join(paths.fixtures(), "Thunder"))
 files += sorted(glob.glob(os.path.join(lv2, "*.x")))
 fixtures = os.environ.get("NINESYNC_FIXTURES")
 if fixtures:

@@ -1,4 +1,5 @@
 import json
+import math
 
 from ..common.constants import (
     MME_CORE_VERSION,
@@ -7,7 +8,7 @@ from ..common.constants import (
 )
 from ..common.scene_utils import node_socket
 from ..fx.constants import FX_GROUP_INTRINSICS
-from ..fx.errors import FxError
+from ..fx.errors import FxError, FxUnsupported
 from ..fx.function_info import (
     fx_comp_label,
     fx_function_info,
@@ -15,6 +16,7 @@ from ..fx.function_info import (
 )
 from ..fx.interp.executor import FxExec
 from ..fx.interp.intrinsics import fx_intrinsic_values
+from ..fx.program import FxStruct
 from ..fx.semantics import fx_sampler_texture_global
 from ..fx.text import MME_LABEL_LIMIT
 from ..fx.types import (
@@ -53,6 +55,8 @@ class MmeGroupEnv:
 # and native node versions of common intrinsics.
 class MmeGroupCalls:
     group_mode = False
+    use_shared_groups = True
+    resolved_intrinsic = None
 
     # How a group exposes a value: float3 as one vector socket, float4x4 as one matrix socket (Geometry Nodes
     # only), anything else as separate float sockets.
@@ -63,14 +67,10 @@ class MmeGroupCalls:
             return "MATRIX"
         return "FLOATS"
 
-    # Packs three scalars into a vector socket, or a plain tuple while all are constants. When the scalars are
-    # just the outputs of one Separate XYZ,
-    # the original vector is reused instead of adding a Combine node.
-    def vector_of(self, comps, force=False):
-        comps = list(comps)
-        if not force and all(not isinstance(c, MmeSock) for c in comps):
-            return tuple(float(c) for c in comps)
-        if all(isinstance(c, MmeSock) for c in comps):
+    @staticmethod
+    def vector_source(comps):
+        """Recover a vector from its three ordered Separate XYZ outputs."""
+        if len(comps) == 3 and all(isinstance(c, MmeSock) for c in comps):
             node = comps[0].socket.node
             if (
                 node.bl_idname == "ShaderNodeSeparateXYZ"
@@ -78,7 +78,19 @@ class MmeGroupCalls:
                 and [c.socket.identifier for c in comps] == [o.identifier for o in node.outputs[:3]]
                 and node.inputs[0].is_linked
             ):
-                return MmeSock(node.inputs[0].links[0].from_socket)
+                source = node.inputs[0].links[0].from_socket
+                if source.type == "VECTOR":
+                    return MmeSock(source)
+        return None
+
+    # Packs three scalars into a vector socket, or a plain tuple while all are constants.
+    def vector_of(self, comps, force=False):
+        comps = list(comps)
+        if not force and all(not isinstance(c, MmeSock) for c in comps):
+            return tuple(float(c) for c in comps)
+        source = self.vector_source(comps)
+        if source is not None:
+            return source
         key = ("vec3",) + tuple(self.key(c) for c in comps)
         found = self.cache.get(key)
         if found is not None:
@@ -97,11 +109,133 @@ class MmeGroupCalls:
         found = self.cache.get(key)
         if found is not None:
             return list(found)
+        combine = value.socket.node
+        # Keep the Combine XYZ when one of its lanes performs a socket conversion.
+        if combine.bl_idname == "ShaderNodeCombineXYZ" and not combine.mute:
+            sources = [lane.links[0].from_socket for lane in combine.inputs if lane.is_linked]
+            if len(sources) == 3 and all(source.type == "VALUE" for source in sources):
+                comps = [MmeSock(source) for source in sources]
+                self.cache[key] = comps
+                return list(comps)
         node = self.new("ShaderNodeSeparateXYZ")
         self.links.new(value.socket, node.inputs[0])
         comps = [MmeSock(node.outputs[k]) for k in range(3)]
         self.cache[key] = comps
         return list(comps)
+
+    def bypass_vector_round_trips(self):
+        """Forward live float lanes after the compiler knows which outputs survived."""
+        changed = False
+        for separate in self.nodes:
+            if separate.bl_idname != "ShaderNodeSeparateXYZ" or separate.mute or not separate.inputs[0].is_linked:
+                continue
+            combine = separate.inputs[0].links[0].from_node
+            if combine.bl_idname != "ShaderNodeCombineXYZ" or combine.mute:
+                continue
+            live = [(lane, list(out.links)) for lane, out in zip(combine.inputs, separate.outputs) if out.is_linked]
+            if not live or any(not self._can_forward_vector_lane(lane, links) for lane, links in live):
+                continue
+            for lane, links in live:
+                if lane.is_linked:
+                    source = lane.links[0].from_socket
+                    for link in links:
+                        self.links.new(source, link.to_socket)
+                else:
+                    for link in links:
+                        target = link.to_socket
+                        target.default_value = lane.default_value
+                        self.links.remove(link)
+            changed = True
+        return changed
+
+    @staticmethod
+    def _can_forward_vector_lane(lane, links):
+        if lane.is_linked:
+            return (lane.links[0].from_socket.type == "VALUE"
+                    and all(not link.to_socket.is_multi_input for link in links))
+        # Math inputs use the same float storage as Combine XYZ. Other socket
+        # types can apply a conversion or supply a field when left unlinked.
+        return math.isfinite(lane.default_value) and all(
+            link.to_node.bl_idname == "ShaderNodeMath" and not link.to_node.mute
+            and link.to_socket.type == "VALUE" and link.to_socket.enabled for link in links
+        )
+
+    def pack_vector_math(self):
+        """Replace private, lane-wise float math feeding a Combine XYZ."""
+        incoming, uses = {}, {}
+        for link in self.links:
+            incoming[link.to_socket] = link.from_socket
+            uses[link.from_socket] = uses.get(link.from_socket, 0) + 1
+
+        def operand(lanes):
+            sources = [incoming.get(lane) for lane in lanes]
+            if all(source is None for source in sources):
+                return tuple(lane.default_value for lane in lanes)
+            if any(source is not None and source.type != "VALUE" for source in sources):
+                return None
+            if sources[0] is not None:
+                if sources.count(sources[0]) == 3:
+                    return MmeSock(sources[0])
+                separate = sources[0].node
+                if (separate.bl_idname == "ShaderNodeSeparateXYZ" and not separate.mute
+                        and sources == list(separate.outputs)):
+                    original = incoming.get(separate.inputs[0])
+                    if original is not None and original.type == "VECTOR":
+                        return MmeSock(original)
+            return [MmeSock(source) if source is not None else lane.default_value
+                    for lane, source in zip(lanes, sources)]
+
+        def as_vector(value):
+            if isinstance(value, tuple) or isinstance(value, MmeSock) and value.socket.type == "VECTOR":
+                return value
+            # The earlier prune can leave stale entries in the compiler cache.
+            node = self.new("ShaderNodeCombineXYZ")
+            for socket, lane in zip(node.inputs, value if isinstance(value, list) else [value] * 3):
+                self.feed(socket, lane)
+            return MmeSock(node.outputs[0])
+
+        saved_block = self.block
+        changed = False
+        for combine in [node for node in self.nodes if node.bl_idname == "ShaderNodeCombineXYZ"]:
+            links = list(combine.outputs[0].links)
+            if combine.mute or not links or any(link.to_socket.is_multi_input for link in links):
+                continue
+            sources = [incoming.get(lane) for lane in combine.inputs]
+            if any(source is None or uses[source] != 1 for source in sources):
+                continue
+            math = [source.node for source in sources]
+            if any(node.bl_idname != "ShaderNodeMath" or node.use_clamp or node.mute for node in math):
+                continue
+            operation = math[0].operation
+            if operation not in {"ADD", "SUBTRACT", "MULTIPLY"} or any(node.operation != operation for node in math):
+                continue
+            a, b = (operand([node.inputs[i] for node in math]) for i in range(2))
+            if a is None or b is None:
+                continue
+            vector_a = isinstance(a, MmeSock) and a.socket.type == "VECTOR"
+            vector_b = isinstance(b, MmeSock) and b.socket.type == "VECTOR"
+            source, other = (a, b) if vector_a else (b, a)
+            self.block = self.block_of.get(combine.name)
+            node = self.new("ShaderNodeVectorMath")
+            if operation == "MULTIPLY" and (vector_a or vector_b) and (
+                isinstance(other, MmeSock) and other.socket.type == "VALUE"
+                or isinstance(other, tuple) and other.count(other[0]) == 3
+            ):
+                node.operation = "SCALE"
+                node.label = "Scale vector"
+                self.feed_value(node.inputs[0], source)
+                self.feed(node.inputs["Scale"], other if isinstance(other, MmeSock) else other[0])
+            else:
+                node.operation = operation
+                node.label = combine.label or "Vector " + operation.lower()
+                self.feed_value(node.inputs[0], as_vector(a))
+                self.feed_value(node.inputs[1], as_vector(b))
+            for link in links:
+                self.links.new(node.outputs[0], link.to_socket)
+                incoming[link.to_socket] = node.outputs[0]
+            changed = True
+        self.block = saved_block
+        return changed
 
     # Same shortcut as vector_of for 16 scalars and Combine/Separate Matrix.
     def matrix_of(self, comps):
@@ -154,6 +288,9 @@ class MmeGroupCalls:
         return FxValue(t, [self.new_input(fx_comp_label(label, t, k), "NodeSocketFloat", fx_comp_label(label, t, k)) for k in range(fx_count(t[1]))])
 
     def group_outputs(self, label, value):
+        if isinstance(value.t, FxStruct):
+            return [socket for name, *_ in value.t.members
+                    for socket in self.group_outputs(f"{label}.{name}", value.c[name])]
         t = ("f", value.t[1])
         kind = self.iface_kind(t)
         if kind == "VECTOR":
@@ -164,9 +301,12 @@ class MmeGroupCalls:
 
     # Builds a user HLSL function as a shared group, keyed by its content hash so the same function in another
     # effect reuses the group.
-    # The return type is stored on the group so callers can unpack the outputs.
-    def function_group(self, ex, function, ptypes, rt, info):
-        key = "fn:%s:%s:%s:v%d" % (self.tree_tag, function.name, info["hash"], MME_CORE_VERSION)
+    def function_group(self, ex, function, ptypes, rt, info, captures):
+        key = "fn:%s:%s:%s:vector:v%d" % (self.tree_tag, function.name, info["hash"], MME_CORE_VERSION)
+        if info["slots"]:
+            key += ":image-forwarding"
+        if captures:
+            key += ":" + ",".join(fx_type_name(value.t) for _name, _label, value in captures)
         name = mme_group_name("fn %s" % function.name, self.tree_tag, key)
         program = ex.program
         backend = type(self)
@@ -176,14 +316,25 @@ class MmeGroupCalls:
             sub.group_mode = True
             sub_ex = FxExec(program, sub, MmeGroupEnv(program))
             values = [sub.group_inputs(p.name, pt) for p, pt in zip(function.params, ptypes)]
+            for name, label, value in captures:
+                sub_ex.overrides[name] = sub.group_inputs(label, value.t)
             result, _outs = sub_ex.run_function(function, values)
             result = sub_ex.convert(result, rt)
             sub.statement("return")
             sub.finish(sub.group_outputs("return", result))
-            group[MME_RET_PROP] = json.dumps([rt[0], list(rt[1])])
+            if fx_is_numeric(rt):
+                group[MME_RET_PROP] = json.dumps([rt[0], list(rt[1])])
             group.description = "HLSL function %s from an MME effect" % function.name
 
         return mme_core_group(name, self.tree.bl_idname, key, build)
+
+    def group_return_supported(self, program, t, parents=()):
+        if fx_is_numeric(t):
+            return True
+        return isinstance(t, FxStruct) and t not in parents and bool(t.members) and all(
+            array is None and self.group_return_supported(program, fx_resolve_type(member_type, program), (*parents, t))
+            for _name, member_type, _semantic, array in t.members
+        )
 
     # Builds an intrinsic overload (for example mul(float4, float4x4)) as a shared group, preferring the
     # native matrix nodes, then vector maths, then the generic implementation.
@@ -246,10 +397,12 @@ class MmeGroupCalls:
             return FxValue(m4, self.split_matrix(MmeSock(multiply.outputs[0])))
         return None
 
-    def vm(self, op, label, a, b=None, scale=None, output="Vector"):
+    def vm(self, op, label, a, b=None, scale=None, output="Vector", *, c=None):
         inputs = [("Vector", a)]
         if b is not None:
             inputs.append(("Vector_001", b))
+        if c is not None:
+            inputs.append(("Vector_002", c))
         if scale is not None:
             inputs.append(("Scale", scale))
         return self.native_node("ShaderNodeVectorMath", label, {"operation": op}, inputs, output)
@@ -312,16 +465,17 @@ class MmeGroupCalls:
     # Instantiates a shared group: feeds each argument to its whole-vector, whole-matrix or per-component
     # inputs and unpacks the result.
     # Identical calls (same group, same input sockets) are cached and reused.
-    def place_group(self, group, names, values, out_name, label, slots=(), env=None):
-        try:
-            ret = json.loads(group.get(MME_RET_PROP, '["f", []]'))
-        except (TypeError, ValueError):
-            ret = ["f", []]
-        rt = (ret[0], tuple(ret[1]))
+    def place_group(self, group, names, values, out_name, label, slots=(), env=None, return_type=None, program=None):
+        if return_type is None:
+            try:
+                ret = json.loads(group.get(MME_RET_PROP, '["f", []]'))
+            except (TypeError, ValueError):
+                ret = ["f", []]
+            return_type = (ret[0], tuple(ret[1]))
         cache_key = ("call", group.name) + tuple(self.key(c) for v in values for c in v.c)
         found = self.cache.get(cache_key)
         if found is not None:
-            return FxValue(rt, list(found))
+            return found
         node = self.new(self.group_idname)
         node.node_tree = group
         node.label = ("%s: %s" % (MME_GROUP_LABEL, label))[:MME_LABEL_LIMIT]
@@ -339,10 +493,24 @@ class MmeGroupCalls:
                 if target is not None:
                     self.feed(target, comp)
         for slot in slots:
-            target = inputs.get("tex:" + slot)
+            name = "tex:" + slot
+            target = inputs.get(name)
             if target is not None:
-                target.default_value = mme_slot_image(env, slot)
+                if self.group_mode:
+                    self.links.new(self.new_input(name, "NodeSocketImage", name).socket, target)
+                else:
+                    target.default_value = mme_slot_image(env, slot)
         outputs = {s.name: s for s in node.outputs}
+        result = self.group_result(outputs, out_name, return_type, program)
+        self.cache[cache_key] = result
+        return result
+
+    def group_result(self, outputs, out_name, rt, program):
+        if isinstance(rt, FxStruct):
+            return FxValue(rt, {
+                name: self.group_result(outputs, f"{out_name}.{name}", fx_resolve_type(member_type, program), program)
+                for name, member_type, _semantic, _array in rt.members
+            })
         whole = outputs.get(out_name)
         if whole is not None and whole.type == "VECTOR":
             comps = self.split_vector(MmeSock(whole))
@@ -353,13 +521,14 @@ class MmeGroupCalls:
             for k in range(fx_count(rt[1])):
                 socket = outputs.get(fx_comp_label(out_name, rt, k))
                 comps.append(MmeSock(socket) if socket is not None else 0.0)
-        self.cache[cache_key] = comps
         return FxValue(rt, comps)
 
     # Decides whether a user function call can be a group call: the function must be pure, have no out
     # parameters or arrays,
     # and at least one argument must be non-constant. Otherwise the function is inlined.
     def call_group(self, ex, function, args):
+        if not self.use_shared_groups:
+            return None
         info = fx_function_info(ex.program, function)
         if not info["pure"] or (info["slots"] and not self.image_inputs):
             return None
@@ -371,19 +540,31 @@ class MmeGroupCalls:
         try:
             rt = fx_resolve_type(function.ret, ex.program)
             ptypes = [fx_resolve_type(p.type, ex.program) for p in params]
+            if not self.group_return_supported(ex.program, rt):
+                return None
         except FxError:
-            return None
-        if not fx_is_numeric(rt):
             return None
         for p, pt, a in zip(params, ptypes, args):
             if p.array is not None or not fx_is_numeric(pt) or not fx_is_numeric(a.t):
                 return None
-        values = [ex.convert(a, pt) for a, pt in zip(args, ptypes)]
+        loop_values = [ex.overrides.get(name) for name in info["loop_inputs"]]
+        if any(value is None or not fx_is_numeric(value.t) or value.t[1] for value in loop_values):
+            return None
+        captures = [(name, "LoopGetIndex " + name, value) for name, value in zip(info["loop_inputs"], loop_values)]
+        captures.extend((name, "Global " + name, ex.global_value(name)) for name in info["global_inputs"])
+        if any(not fx_is_numeric(value.t) for _name, _label, value in captures):
+            return None
+        values = [ex.convert(a, pt) for a, pt in zip(args, ptypes)] + [value for _name, _label, value in captures]
         if all(self.known(c) is not None for v in values for c in v.c):
             return None
-        group = self.function_group(ex, function, ptypes, rt, info)
+        try:
+            group = self.function_group(ex, function, ptypes, rt, info, captures)
+        except FxUnsupported:
+            # The caller may have constants that make an otherwise dynamic group body representable.
+            return None
         label = "%s(%s)" % (function.name, ", ".join(p.name for p in params))
-        result = self.place_group(group, [p.name for p in params], values, "return", label, info["slots"], ex.env)
+        names = [p.name for p in params] + [label for _name, label, _value in captures]
+        result = self.place_group(group, names, values, "return", label, info["slots"], ex.env, rt, ex.program)
         return ex.convert(result, rt)
 
     # Creates (or reuses) a plain node with given properties and inputs; the cache key includes the properties
@@ -504,7 +685,7 @@ class MmeGroupCalls:
         return t * t * (3.0 - 2.0 * t)
 
     def intrinsic_group(self, ex, name, args):
-        if name not in FX_GROUP_INTRINSICS or not args:
+        if not self.use_shared_groups or name not in FX_GROUP_INTRINSICS or not args:
             return None
         if not all(fx_is_numeric(a.t) for a in args):
             return None

@@ -34,8 +34,10 @@ from .geo_env import (
     mme_geo_vertex_inputs,
 )
 from .geo_groups import (
+    MME_SAMPLE_SOCKET_TYPES,
     MmeGeoScene,
     mme_geo_clip_group,
+    mme_sample_named_attribute,
 )
 from .geo_instanced import (
     mme_instanced_branch,
@@ -49,13 +51,17 @@ from .geo_sprites import (
     mme_wrap_pass,
 )
 from .layout import (
+    mme_consolidate_inputs,
     mme_layout,
     mme_prune_tree,
 )
 from .socket import MmeSock
+from .stage_bodies import mme_share_stage
 
 
 MME_ORDER_SWITCH_LABEL = "Transparency Order"
+# Keep short handoffs inline and collect larger ones behind their named outputs.
+MME_PARTICLE_READ_STAGE_MIN = 6
 
 
 # The driver of a pass's Transparency Order input: the accessory's override when it has one, else the scene's.
@@ -100,7 +106,7 @@ def mme_bake_node(S, geometry):
 # runs the shader, maps clip space back to object space, collapses culled vertices and stores
 # culled/varying/loop values as attributes for the material.
 # Returns the tree, its drivers and defaults, and the node count.
-def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_attrs, scene, empty_at_zero_tr=False, sprites=False, particle_split=True, instanced=None):
+def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_attrs, scene, empty_at_zero_tr=False, sprites=False, particle_split=True, instanced=None, *, pass_key=None):
     program = runtime.program
     function, args = fx_entry(program, draw.fx_pass.vs)
     if function is None:
@@ -113,6 +119,7 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
     top = None
     outer = None
     split = None
+    read_stage = None
     try:
         needs = {}
         B = MmeGeoBackend(inner)
@@ -210,16 +217,20 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
         shared = {}
         if split is not None:
             T.statement("Values computed once per particle")
-            point_attr = S.node("GeometryNodeInputNamedAttribute", "particle point", data_type="INT")
-            point_attr.inputs["Name"].default_value = MME_ATTR_POINT
-            for value in split.values:
-                reader = S.node("GeometryNodeInputNamedAttribute", value.label, data_type=value.data_type)
-                reader.inputs["Name"].default_value = value.attribute
-                sample = S.node("GeometryNodeSampleIndex", value.label, data_type=value.data_type, domain="POINT")
-                S.link(points_geometry, sample.inputs["Geometry"])
-                S.link(reader.outputs["Attribute"], sample.inputs["Value"])
-                S.link(point_attr.outputs["Attribute"], sample.inputs["Index"])
-                shared[value.input] = sample.outputs["Value"]
+            if len(split.values) >= MME_PARTICLE_READ_STAGE_MIN:
+                read_stage = bpy.data.node_groups.new("MME Particle Read " + label, "GeometryNodeTree")
+                read_stage[MME_OWNER_PROP] = owner
+                read = MmeGeoScene(read_stage, root, unit, scene, state, controls, program)
+                points = read.B.new_input("Particle Points", "NodeSocketGeometry")
+                values = mme_particle_reads(read, points, split.values)
+                read.B.finish([
+                    (value.label, MmeSock(values[value.input]), MME_SAMPLE_SOCKET_TYPES[value.data_type])
+                    for value in split.values
+                ])
+                node = S.group_node(read_stage, "Read per-particle values", {"Particle Points": points_geometry})
+                shared = {value.input: node.outputs[i] for i, value in enumerate(split.values)}
+            else:
+                shared = mme_particle_reads(S, points_geometry, split.values)
 
         def wire():
             return mme_vs_node(S, inner, inner_inputs, provided, shared)
@@ -301,19 +312,37 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
                 for socket in node.outputs:
                     socket.hide = not socket.is_linked
         mme_layout(top, T.block_of, T.blocks)
-        outer, mapping, edit_input, live_input = mme_wrap_pass(top, "MME " + label, owner, sprites)
+        mme_consolidate_inputs(top)
+        outer, mapping, edit_input, live_input = mme_wrap_pass(top, "MME " + label, owner, sprites, pass_key)
         drivers = [(mapping.get(identifier, identifier), spec) for identifier, spec in S.drivers]
         if edit_input is not None:
             drivers.append((edit_input, mme_edit_spec()))
         defaults = {mapping.get(identifier, identifier): value for identifier, value in S.defaults.items()}
         defaults[live_input] = False
-        return outer, drivers, defaults, len(inner.nodes) + len(top.nodes) + len(outer.nodes) + (len(split.tree.nodes) if split is not None else 0)
+        count = len(inner.nodes) + len(top.nodes) + len(outer.nodes)
+        count += len(split.tree.nodes) if split is not None else 0
+        count += len(read_stage.nodes) if read_stage is not None else 0
+        mme_share_stage(runtime, inner)
+        if split is not None:
+            mme_share_stage(runtime, split.tree)
+        return outer, drivers, defaults, count
     except Exception:
-        for group in (outer, top, split.tree if split is not None else None):
+        for group in (outer, top, read_stage, split.tree if split is not None else None):
             if group is not None:
                 bpy.data.node_groups.remove(group)
         bpy.data.node_groups.remove(inner)
         raise
+
+
+def mme_particle_reads(S, points, values):
+    index = S.node("GeometryNodeInputNamedAttribute", "particle point", data_type="INT")
+    index.inputs["Name"].default_value = MME_ATTR_POINT
+    return {
+        value.input: mme_sample_named_attribute(
+            S, points, value.attribute, index.outputs["Attribute"], value.data_type, value.label
+        )
+        for value in values
+    }
 
 
 # The vertex shader group node with the pass's inputs: scene values and vertex data from 'provided', the

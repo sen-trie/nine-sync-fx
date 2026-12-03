@@ -1,6 +1,6 @@
 import bpy
 
-from ..common.constants import MME_OWNER_PROP
+from ..common.constants import MME_OWNER_PROP, MME_PASS_KEY_PROP
 from ..common.log import log
 from .geo_stages import mme_stage_sockets, mme_user_stage
 
@@ -244,13 +244,13 @@ def mme_free_owned(tree):
 
 
 # A rebuild removes the old pass objects before building, which would free their wrapper trees. The wrapper is held
-# (fake user) by owner key instead, so the new build can reuse it in place and the user's nodes are never copied.
+# (fake user) by pass key instead, so repeated pass names keep independent wrappers.
 def mme_stash_pass(obj):
     for modifier in getattr(obj, "modifiers", []):
         tree = modifier.node_group if modifier.type == "NODES" else None
         if tree is not None and tree.get(MME_OWNER_PROP) and (FRAME_PREFIX + "source") in tree.nodes:
             tree.use_fake_user = True
-            _STASH[tree[MME_OWNER_PROP]] = tree
+            _STASH[obj.get(MME_PASS_KEY_PROP) or tree[MME_OWNER_PROP]] = tree
 
 
 # Releases a held wrapper the build did not take, so the pass that still uses it keeps it as before.
@@ -258,13 +258,14 @@ def mme_unstash_pass(obj):
     for modifier in getattr(obj, "modifiers", []):
         tree = modifier.node_group if modifier.type == "NODES" else None
         owner = tree.get(MME_OWNER_PROP) if tree is not None else None
-        if owner and _STASH.get(owner) == tree:
-            _STASH.pop(owner)
+        key = obj.get(MME_PASS_KEY_PROP) or owner
+        if key and _STASH.get(key) == tree:
+            _STASH.pop(key)
             tree.use_fake_user = False
 
 
-def mme_take_stash(owner):
-    tree = _STASH.pop(owner, None)
+def mme_take_stash(owner, pass_key=None):
+    tree = _STASH.pop(pass_key, None) or _STASH.pop(owner, None)
     if tree is not None:
         tree.use_fake_user = False
     return tree

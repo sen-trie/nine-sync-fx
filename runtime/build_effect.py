@@ -87,7 +87,6 @@ from .vs_eval import mme_self_tr_globals
 
 
 
-
 # Builds a whole effect on a root: syncs parameters and controls, samples keyed variants, then reconciles every
 # geometry draw without a render target with the pass objects in 'existing' (by logical pass key). A pass whose
 # build signature is unchanged keeps its object, node tree and bake; a changed one is replaced alone; a draw that
@@ -107,8 +106,11 @@ def mme_build_effect(*args, **kwargs):
 # The stale and queued-rebuild marks are cleared after the built values are recorded: scene updates during the build
 # compare against the old values and would mark the effect stale again.
 def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_path, unit, controls, existing=None, force=False):
-    _mme_runtimes.pop(root.name, None)
+    from .middle.render_policy import require_live_effect
+
     program = fx_parse_file(fx_path)
+    require_live_effect(fx_path, program=program)
+    _mme_runtimes.pop(root.name, None)
     mme_sync_params(root, program)
     values = mme_param_values(root, program)
     root["mme_controls"] = json.dumps(controls)
@@ -267,7 +269,11 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
     covered = {d.subset for d in runtime.draws}
     uncovered = [s for s in range(len(runtime.materials)) if s not in covered]
     offscreen = sorted({d.target for d in runtime.draws if d.target})
-    skipped = [d.label for d in runtime.draws if d.kind == "buffer"]
+    fullscreen = [d.label for d in runtime.draws if d.kind == "buffer"]
+    skipped = [*(f"{label} (full-screen draw)" for label in fullscreen),
+               *(f"{d.label} (fixed-function draw)" for d in emitted if d.fx_pass.vs is None),
+               *report["errors"]]
+    skipped = list(dict.fromkeys(skipped))
     if offscreen:
         log.info(
             "effect '%s': offscreen targets %s are emulated by drawing their source shading directly",
@@ -275,12 +281,12 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             offscreen,
         )
     root[MME_UNSUPPORTED_PROP] = json.dumps(skipped)
-    if skipped:
+    if fullscreen:
         log.info(
             "effect '%s': skipped %d full-screen pass(es), which this add-on does not support: %s",
             os.path.basename(fx_path),
-            len(skipped),
-            skipped,
+            len(fullscreen),
+            fullscreen,
         )
     stage = {name: sum(t.get(name, 0.0) for t in runtime.timing.values()) for name in ("analysis", "alpha", "precull", "strips", "graph")}
     log.info(

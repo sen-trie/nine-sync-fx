@@ -1,4 +1,3 @@
-from bpy.app.translations import pgettext_iface as iface_
 from bpy.types import Panel
 
 from ...common.constants import NINESYNC_CATEGORY
@@ -6,7 +5,7 @@ from ...common.scene_utils import (
     accessory_collection,
     find_accessory_root,
 )
-from ..helpers import draw_wrapped, effect_note_text
+from ..helpers import effect_note_text
 from ..relink import settings_outdated
 
 
@@ -27,7 +26,6 @@ class NINESYNC_FX_PT_effects(Panel):
         layout = self.layout
         settings = context.scene.ninesync_fx
         if not len(settings.accessories):
-            draw_wrapped(layout, iface_("Sync a PMM with NineSync: PMM Bridge, or use File > Import > MMD Accessory (.x)."))
             return
         collection = accessory_collection(context.scene)
         active = getattr(context, "active_object", None)

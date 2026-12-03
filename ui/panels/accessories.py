@@ -1,5 +1,6 @@
 from bpy.types import Panel
 
+from ... import hooks
 from ...accessories.parenting import first_armature
 from ...common.constants import (
     NINESYNC_ACC_LABEL,
@@ -12,7 +13,6 @@ from ...common.scene_utils import (
 from ..helpers import (
     accessory_visibility_animated,
     accessory_visibility_keyed,
-    draw_standalone_block,
 )
 from ..relink import settings_outdated
 
@@ -30,17 +30,18 @@ class NINESYNC_FX_PT_accessories(Panel):
         if settings_outdated(context.scene):
             return
         settings = context.scene.ninesync_fx
-        draw_standalone_block(layout, context, settings)
+        layout.operator("import_scene.ninesync_fx_accessory", icon="IMPORT")
+        if not hooks.core_installed():
+            tools = layout.row(align=True)
+            tools.operator("ninesync_fx.clean", icon="TRASH")
+            tools.operator("ninesync_fx.copy_report", icon="COPYDOWN")
         col = layout.column()
         col.use_property_split = True
         col.use_property_decorate = False
         col.prop(settings, "sync_accessories")
         col.prop(settings, "sphere_maps")
-        col.prop(settings, "accessory_dir")
         armature = first_armature(settings)
         if not len(settings.accessories):
-            layout.label(text="Sync a PMM with NineSync: PMM Bridge, or import an accessory directly", icon="INFO")
-            layout.operator("import_scene.ninesync_fx_accessory", text="Import Accessory (.x)", icon="IMPORT")
             return
         collection = accessory_collection(context.scene)
         active = getattr(context, "active_object", None)
@@ -74,4 +75,3 @@ class NINESYNC_FX_PT_accessories(Panel):
                 key.root_name = root.name
             if armature is not None and not entry.standalone:
                 row.prop_search(entry, "parent_bone", armature.pose, "bones", text="", icon="BONE_DATA")
-        layout.operator("import_scene.ninesync_fx_accessory", text="Import Accessory (.x)", icon="IMPORT")

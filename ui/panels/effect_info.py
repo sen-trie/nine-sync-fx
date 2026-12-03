@@ -262,7 +262,7 @@ def draw_fx_details(layout, settings, root, active):
         except (TypeError, ValueError):
             unsupported = []
         if unsupported:
-            draw_wrapped(box, iface_("Full-screen passes are not supported and were skipped: %s") % ", ".join(unsupported))
+            draw_wrapped(box, iface_("Skipped passes: %s") % ", ".join(unsupported))
         for obj in mme_effect_passes(root):
             info, backend, loops, flags = fx_pass_summary(obj)
             row = box.row(align=True)

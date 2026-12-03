@@ -2,12 +2,7 @@ import bpy
 import json
 import textwrap
 from bpy.app.translations import pgettext_iface as iface_, pgettext_rpt as rpt_
-from .. import hooks
 
-from ..accessories.dependencies import (
-    fx_missing_dependencies,
-    fx_mmd_tools_available,
-)
 from ..common.animation import iter_fcurves
 from ..common.constants import (
     MME_BACKEND_PROP,
@@ -195,24 +190,3 @@ def mme_overriding_sources(root, name):
         if source and source not in found:
             found.append(source)
     return found
-
-
-def draw_fx_dependency_notices(layout):
-    for label, message, url in fx_missing_dependencies():
-        box = layout.box()
-        box.alert = True
-        box.label(text=iface_(message), icon="ERROR")
-        box.operator("wm.url_open", text=iface_("Get %s") % label, icon="URL").url = url
-    if not fx_mmd_tools_available():
-        draw_wrapped(layout, iface_("mmd_tools is not enabled: parent bone matching and morph names use plain bone names only."))
-
-
-def draw_standalone_block(layout, context, settings):
-    draw_fx_dependency_notices(layout)
-    if hooks.core_installed():
-        draw_wrapped(layout, iface_("PMM accessories are synced by NineSync: PMM Bridge. Press Sync Now there."))
-        return
-    draw_wrapped(layout, iface_("PMM projects need NineSync: PMM Bridge. Import .x accessories directly with File > Import > MMD Accessory (.x)."))
-    tools = layout.row(align=True)
-    tools.operator("ninesync_fx.clean", icon="TRASH")
-    tools.operator("ninesync_fx.copy_report", icon="COPYDOWN")

@@ -23,8 +23,8 @@ from .scene_execution import (FxSceneExecution, OffscreenAssignment, SceneMember
 
 
 RENDER = 'SCENE_RENDER'
-CONFIG = 'ninesync_middle_render'
-OWNER = 'ninesync_middle_render_owner'
+CONFIG = 'ninesync_fx_render'
+OWNER = 'ninesync_fx_render_owner'
 
 
 def _member_data(member):

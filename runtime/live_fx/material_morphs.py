@@ -6,9 +6,9 @@ from ...common.digest import digest
 from ...fx.errors import FxUnsupported
 from .controllers import DriverSource
 
-MORPH_SOURCE = "ninesync_middle_morph_source"
-MORPH_OBJECT = "ninesync_middle_morph_object"
-MORPH_SCHEMA = "ninesync_middle_morph_schema"
+MORPH_SOURCE = "ninesync_fx_morph_source"
+MORPH_OBJECT = "ninesync_fx_morph_object"
+MORPH_SCHEMA = "ninesync_fx_morph_schema"
 
 
 def model_root(obj):
@@ -156,7 +156,7 @@ class MaterialMorphs:
         tree[MORPH_SOURCE] = self.env.material
         tree[MORPH_OBJECT] = self.env.obj
         tree[MORPH_SCHEMA] = signature(self.env.obj, self.env.material)
-        tree["ninesync_middle_material_morphs"] = json.dumps([morph.name for _o, _r, morph, *_ in self.rows])
+        tree["ninesync_fx_material_morphs"] = json.dumps([morph.name for _o, _r, morph, *_ in self.rows])
 
 
 def diagnostics(tree):

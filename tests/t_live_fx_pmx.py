@@ -12,10 +12,10 @@ from mathutils import Vector
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from t_middle_converters import MATERIAL, add_empty, apply, remove, set_scene
+from t_live_fx_converters import MATERIAL, add_empty, apply, remove, set_scene
 
 
-TOON = Path(__file__).resolve().parent / "fixtures" / "middle" / "pmx_toon.fx"
+TOON = Path(__file__).resolve().parent / "fixtures" / "live_fx" / "pmx_toon.fx"
 
 
 def load_importer(tool_dir):
@@ -128,7 +128,7 @@ def snapshot(obj):
     return (
         data, rig.data if rig else None, tuple(rig.data.bones.keys()) if rig else (),
         tuple(mod for mod in obj.modifiers if not (mod.type == "NODES" and mod.node_group
-                  and mod.node_group.get("ninesync_middle_vertex_owner"))), tuple(data.materials),
+                  and mod.node_group.get("ninesync_fx_vertex_owner"))), tuple(data.materials),
         data.shape_keys, tuple(data.shape_keys.key_blocks.keys()) if data.shape_keys else (),
         tuple(data.uv_layers.keys()), polygon_indices.tobytes(),
     )

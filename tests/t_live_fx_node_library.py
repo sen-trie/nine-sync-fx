@@ -88,12 +88,12 @@ def run(package, output):
     store = load("nodes.library_store")
     core = load("nodes.core_library")
     layout = load("nodes.layout")
-    sampling = load("runtime.middle.sampling")
-    library = load("runtime.middle.node_library")
-    images = load("runtime.middle.images")
+    sampling = load("runtime.live_fx.sampling")
+    library = load("runtime.live_fx.node_library")
+    images = load("runtime.live_fx.images")
     backend = load("nodes.backend_ps").MmePsBackend
     geo = load("nodes.backend_geo").MmeGeoBackend
-    spatial = load("runtime.middle.node_math")
+    spatial = load("runtime.live_fx.node_math")
     socket = load("nodes.socket").MmeSock
     key = load("common.constants").MME_KEY_PROP
     state = load("common.state")._mme_core
@@ -107,8 +107,48 @@ def run(package, output):
 
     assert Path(store.mme_bundled_path()).is_file()
     source = store.mme_library_read(store.mme_bundled_path())
-    helpers = {name for name, value in source.names.items() if value and value.startswith("middle:")}
+    helpers = {name for name, value in source.names.items() if value and value.startswith(("core:ShaderNodeTree:", "core:GeometryNodeTree:"))}
     assert len(helpers) == 16, helpers
+    output.mkdir(parents=True, exist_ok=True)
+    fx_path = output / "texture_buffer.fx"
+    fx_path.write_text('''
+texture BaseMap;
+texture Buffer : RENDERCOLORTARGET < int Width = 6; int Height = 4; >;
+sampler2D BaseSampler = sampler_state {
+    Texture = <BaseMap>;
+    MinFilter = POINT;
+    MagFilter = POINT;
+    MipFilter = NONE;
+};
+struct Varyings { float4 pos : POSITION0; float2 uv : TEXCOORD0; };
+Varyings VS(float4 pos : POSITION0, float2 uv : TEXCOORD0) {
+    Varyings result;
+    result.pos = pos;
+    result.uv = uv;
+    return result;
+}
+float4 PS(float2 uv : TEXCOORD0) : COLOR0 { return tex2D(BaseSampler, uv); }
+technique TextureBuffer {
+    pass BufferPass < string Script = "Draw=Buffer;"; > {
+        VertexShader = compile vs_3_0 VS();
+        PixelShader = compile ps_3_0 PS();
+    }
+}
+''', encoding="utf-8")
+    analysis = load("runtime.live_fx.analysis").analyze(fx_path)
+    source_image = bpy.data.images.new("Texture buffer input", 2, 2, alpha=True)
+    source_image.colorspace_settings.name = "Non-Color"
+    source_image.alpha_mode = "CHANNEL_PACKED"
+    color = (0.2, 0.6, 0.8, 1.0)
+    source_image.pixels.foreach_set(color * 4)
+    source_image.update()
+    writer = analysis.program.techniques[0].passes[0]
+    buffer = images.buffer_image(analysis, "Buffer", writer, "BaseMap", source_image, (8, 8))
+    assert tuple(buffer.size) == (6, 4)
+    np.testing.assert_allclose(np.asarray(buffer.pixels[:]).reshape(-1, 4), [color] * 24, atol=1 / 255)
+    assert images.buffer_image(analysis, "Buffer", writer, "BaseMap", source_image, (8, 8)) == buffer
+    bpy.data.images.remove(buffer)
+    bpy.data.images.remove(source_image)
     blocker = bpy.data.node_groups.new("MME Bilinear RGBA", "ShaderNodeTree")
     address, edited = sampling._sampler_helpers(backend, "REPEAT")
     assert blocker.name == "MME Bilinear RGBA" and blocker != edited and library.sealed(edited)
@@ -245,7 +285,7 @@ def run(package, output):
         if index == 0:
             assert address.users >= 8 and clean.users >= 8
     assert artist_node.node_tree == edited and blocker.name == "MME Bilinear RGBA"
-    print(f"PASS MIDDLE_NODE_LIBRARY {len(helpers)} packaged helpers, shared IDs, independent atlas taps and edit isolation")
+    print(f"PASS FX_NODE_LIBRARY {len(helpers)} packaged helpers, shared IDs, independent atlas taps and edit isolation")
 
 
 if __name__ == "__main__":

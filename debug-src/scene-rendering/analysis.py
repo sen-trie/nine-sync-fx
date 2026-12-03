@@ -1,4 +1,4 @@
-"""Read-only routing for the experimental existing-model profile."""
+"""Analyze supported FX destinations for an existing model."""
 
 from dataclasses import dataclass
 from copy import copy
@@ -58,11 +58,11 @@ def analyze(path, subset=0, material_flags=None, *, pass_type=None, pass_context
     program = fx_parse_file(str(path))
     files = tuple((name, file_digest(name)) for name in program.files)
     signature = digest(files)
-    # The shared loader uses file stamps. Also check bytes before reusing an experimental conversion.
-    if getattr(program, "_middle_source_signature", signature) != signature:
+    # The shared loader uses file stamps. Also check bytes before reusing an FX conversion.
+    if getattr(program, "_fx_source_signature", signature) != signature:
         program = fx_parse_file_uncached(str(path))
         signature = digest(tuple((name, file_digest(name)) for name in program.files))
-    program._middle_source_signature = signature
+    program._fx_source_signature = signature
     technique = fx_pick_technique(program, subset, pass_types=roles)
     if material_flags is not None:
         technique = next((candidate for role in roles for candidate in program.techniques

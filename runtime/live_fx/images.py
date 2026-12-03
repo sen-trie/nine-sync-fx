@@ -13,18 +13,18 @@ from ...fx.errors import FxUnsupported
 from ...fx.textures import FxImage
 from ...nodes.library_store import mme_group_closure
 
-ENCODED_SOURCE = "ninesync_middle_encoded_source"
-ENCODED_DIGEST = "ninesync_middle_encoded_digest"
-MIP_SOURCE = "ninesync_middle_mip_source"
-MIP_DIGEST = "ninesync_middle_mip_digest"
-MIP_LEVEL = "ninesync_middle_mip_level"
-BUFFER_SOURCE = "ninesync_middle_buffer_source"
-BUFFER_KEY = "ninesync_middle_buffer_key"
-BUFFER_ALIASES = "ninesync_middle_buffer_aliases"
-BUFFER_UPLOAD = "ninesync_middle_buffer_upload"
+ENCODED_SOURCE = "ninesync_fx_encoded_source"
+ENCODED_DIGEST = "ninesync_fx_encoded_digest"
+MIP_SOURCE = "ninesync_fx_mip_source"
+MIP_DIGEST = "ninesync_fx_mip_digest"
+MIP_LEVEL = "ninesync_fx_mip_level"
+BUFFER_SOURCE = "ninesync_fx_buffer_source"
+BUFFER_KEY = "ninesync_fx_buffer_key"
+BUFFER_ALIASES = "ninesync_fx_buffer_aliases"
+BUFFER_UPLOAD = "ninesync_fx_buffer_upload"
 BUFFER_VERSION = 3
-BUFFER_ATLAS = "ninesync_middle_buffer_mips"
-BUFFER_VIEWPORT = "ninesync_middle_buffer_viewport"
+BUFFER_ATLAS = "ninesync_fx_buffer_mips"
+BUFFER_VIEWPORT = "ninesync_fx_buffer_viewport"
 
 
 def _pixels(image):
@@ -67,7 +67,7 @@ def mip_image(image, level, *, encoded):
     signature = _signature(image, pixels)
     for candidate in bpy.data.images:
         if (candidate.get(MIP_SOURCE) == image and candidate.get(MIP_DIGEST) == signature
-                and candidate.get(MIP_LEVEL) == level and candidate.get("ninesync_middle_mip_encoded") == encoded):
+                and candidate.get(MIP_LEVEL) == level and candidate.get("ninesync_fx_mip_encoded") == encoded):
             return candidate
     width, height = image.size
     chain = FxImage(np.asarray(pixels).reshape(height, width, 4), image.name).mip_chain()
@@ -81,7 +81,7 @@ def mip_image(image, level, *, encoded):
     result.file_format = "OPEN_EXR"
     result.pack()
     result[MIP_SOURCE], result[MIP_DIGEST], result[MIP_LEVEL] = image, signature, level
-    result["ninesync_middle_mip_encoded"] = encoded
+    result["ninesync_fx_mip_encoded"] = encoded
     return result
 
 
@@ -91,13 +91,38 @@ def viewport_size(scene):
                  for size in (render.resolution_x, render.resolution_y))
 
 
+def numeric_image(image, *, native_upload=False, material_texture=False):
+    if image is None:return None
+    width,height=image.size
+    if not width or not height:
+        path = bpy.path.abspath(image.filepath, library=image.library) if image.filepath else None
+        detail = f' Source file: {path}' if path else ''
+        raise FxUnsupported(f'Image {image.name!r} has no readable pixels.{detail}')
+    pixels=np.empty(width*height*4,dtype=np.float32);image.pixels.foreach_get(pixels)
+    texture = FxImage(pixels.reshape(height,width,4)[::-1].copy(),image.name)
+    if native_upload and Path(image.filepath).suffix.lower() == '.png' and not image.is_float:
+        return texture.d3dx_png_upload(material_texture=material_texture)
+    return texture
+
+
+def numeric_image(image, *, native_upload=False, material_texture=False):
+    if image is None:return None
+    width,height=image.size
+    if not width or not height:
+        path = bpy.path.abspath(image.filepath, library=image.library) if image.filepath else None
+        detail = f' Source file: {path}' if path else ''
+        raise FxUnsupported(f'Image {image.name!r} has no readable pixels.{detail}')
+    pixels=np.empty(width*height*4,dtype=np.float32);image.pixels.foreach_get(pixels)
+    texture = FxImage(pixels.reshape(height,width,4)[::-1].copy(),image.name)
+    if native_upload and Path(image.filepath).suffix.lower() == '.png' and not image.is_float:
+        return texture.d3dx_png_upload(material_texture=material_texture)
+    return texture
+
+
 def buffer_image(analysis, name, writer, texture_name, source, viewport):
     """Persist the base of a full-coverage, texture-only FX buffer pass."""
-    from ...fx.program import FxTechnique
     from ...fx.semantics import FxSceneState, fx_is_render_target
-    from .blender_raster import encoded_image as numeric_image
-    from .raster import DepthTarget, RasterState
-    from .render_execution import FxRenderExecution, GeometryStream
+    from .texture_pass import TexturePass
 
     signature = _signature(source)
     upload_kind = Path(source.filepath).suffix.lower(), source.is_float
@@ -113,18 +138,10 @@ def buffer_image(analysis, name, writer, texture_name, source, viewport):
     program.globals = {key: g for key, g in program.globals.items()
                        if not fx_is_render_target(g) or key == name}
     program.__dict__.pop("_const_values", None)
-    technique = FxTechnique(writer.name, {"Script": ("str", f"RenderColorTarget0={name};Pass={writer.name};")})
-    technique.passes = [writer]
     state = FxSceneState()
     state.viewport = viewport
-    geometry = GeometryStream({"POSITION0": np.empty((0, 4))}, np.empty((0, 3), dtype=np.int32))
-    runtime = FxRenderExecution(program, *viewport)
-    target = runtime.targets[name]
-    runtime.depths[""] = DepthTarget(target.width, target.height)
-    runtime.execute(geometry, state, images={texture_name: numeric_image(source, native_upload=True, material_texture=True)},
-                    technique=technique, initial_state=RasterState(depth_test=False, depth_write=False))
-    if runtime.last_stats[0]["passing_fragments"] != target.width * target.height:
-        raise FxUnsupported(f"Buffer pass {writer.name} changes the full-screen raster coverage.")
+    images = {texture_name: numeric_image(source, native_upload=True, material_texture=True)}
+    target = TexturePass(program, state, images).execute(name, writer, viewport)
     pixels = target.pixels[::-1].ravel()
     for candidate in candidates:
         if (candidate.get(ENCODED_DIGEST) == signature and candidate.get(BUFFER_UPLOAD) == repr(upload_kind)

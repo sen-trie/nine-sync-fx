@@ -1,4 +1,4 @@
-﻿"""Explicit experimental operators for existing-model FX."""
+﻿"""Apply and manage effects on existing Blender meshes."""
 
 from pathlib import Path
 
@@ -9,13 +9,13 @@ from mathutils import Vector
 
 from ... import hooks
 from ...fx.errors import FxError, FxUnsupported
-from ...runtime.middle.analysis import DEFORM, MATERIAL, RENDER, analyze
-from ...runtime.middle.compiler import DEFAULT_LIGHT_DIRECTION, has_sphere_map, is_mmd_material
-from ...runtime.middle.material_morphs import model_root
-from ...runtime.middle.targets import AUTO, ORIGINAL, _source_image, apply, remove, retarget
-from ...runtime.middle.render_policy import SCENE_RENDER_UNSUPPORTED, require_live_effect
+from ...runtime.live_fx.analysis import DEFORM, MATERIAL, analyze
+from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, has_sphere_map, is_mmd_material
+from ...runtime.live_fx.material_morphs import model_root
+from ...runtime.live_fx.targets import AUTO, ORIGINAL, _source_image, apply, remove, retarget
+from ...runtime.live_fx.render_policy import require_live_effect
 from ...runtime.progress import mme_progress_begin, mme_progress_end, mme_progress_step, mme_progress_within
-from .middle_setup import EffectSetup, requires_sun
+from .model_effect_setup import EffectSetup, requires_sun
 
 
 _TARGETS = (
@@ -54,18 +54,16 @@ def automatic_destination(obj, path, slots):
         return DEFORM
     if any(DEFORM in facts.targets for facts in candidates):
         return DEFORM
-    if any(RENDER in facts.targets for facts in candidates):
-        raise FxUnsupported(SCENE_RENDER_UNSUPPORTED)
     raise FxUnsupported(" ".join(candidates[0].problems) or "No supported FX destination for this mesh.")
 
 
-class _MiddleMesh:
+class _EffectMesh:
     @classmethod
     def poll(cls, context):
         return context.object is not None and context.object.type == "MESH" and context.object.mode == "OBJECT"
 
 
-class MiddleEffectOptions(EffectSetup):
+class ModelEffectOptions(EffectSetup):
     target: EnumProperty(name="Destination", default=AUTO, items=(*_TARGETS,
         (AUTO, "Automatic", "Use the standard accessory or material workflow")))
     slot: IntProperty(name="Material Slot", description="Zero-based slot index. -1 uses the active slot.", default=-1, min=-1)
@@ -88,7 +86,7 @@ class MiddleEffectOptions(EffectSetup):
         if self.target in (AUTO, MATERIAL):
             layout.prop(self, "material_scope", expand=True)
 
-    def apply_material_slots(self, context, obj, path, units, light, owner, slots, bindings=None):
+    def apply_material_slots(self, context, obj, path, units, light, slots, bindings=None):
         failures = {}
         warnings = set()
         owns_progress = mme_progress_begin(context, f"Applying {Path(path).name}", len(slots))
@@ -99,7 +97,7 @@ class MiddleEffectOptions(EffectSetup):
                     mme_progress_step(step, name)
                 try:
                     result = apply(obj, path, MATERIAL, scene=context.scene, slot=index, units=units,
-                                   light=light, force_rebuild=self.force_rebuild, offscreen_owner=owner,
+                                   light=light, force_rebuild=self.force_rebuild,
                                    bindings=bindings)
                     warnings.update(result.warnings)
                 except (FxError, OSError, RuntimeError, ValueError) as error:
@@ -113,7 +111,7 @@ class MiddleEffectOptions(EffectSetup):
             self.report({"WARNING"}, warning)
         successes = len(slots) - sum(map(len, failures.values()))
         if successes:
-            from ..panels.middle_material import configure_shared_passes
+            from ..panels.fx_materials import configure_shared_passes
 
             configure_shared_passes(obj, context)
         for error, names in failures.items():
@@ -127,7 +125,7 @@ class MiddleEffectOptions(EffectSetup):
             return [index for index, slot in enumerate(obj.material_slots) if slot.material]
         return [obj.active_material_index if self.slot == -1 else self.slot]
 
-    def apply_effect(self, context, obj, path, units, owner=None, destination=None, bindings=None):
+    def apply_effect(self, context, obj, path, units, destination=None, bindings=None):
         slot = (obj.active_material_index if obj else 0) if self.slot == -1 else self.slot
         destination = destination or (MATERIAL if self.target == AUTO else self.target)
         bindings = {**self.controller_objects(context.scene), **(bindings or {})} or None
@@ -135,7 +133,7 @@ class MiddleEffectOptions(EffectSetup):
             if self.preview:
                 facts = analyze(path, slot if destination == MATERIAL else 0,
                                 destination=destination if destination in (MATERIAL, DEFORM) else None)
-                targets = [target for target in facts.targets if target != RENDER]
+                targets = facts.targets
                 found = "Candidates: " + ", ".join(targets) if targets else "No supported FX destination"
                 if facts.controller_refs:
                     found += " | Controllers " + ", ".join(f"{name} / {item}" for _, name, item, _ in facts.controller_refs)
@@ -152,10 +150,10 @@ class MiddleEffectOptions(EffectSetup):
                 slots = self.selected_slots(obj)
                 if not slots:
                     raise FxUnsupported("The object has no materials to apply this effect to.")
-                return self.apply_material_slots(context, obj, path, units, light, owner, slots, bindings)
+                return self.apply_material_slots(context, obj, path, units, light, slots, bindings)
             result = apply(obj, path, destination, scene=context.scene, slot=slot, units=units,
                            light=light, force_rebuild=self.force_rebuild,
-                           offscreen_owner=owner, bindings=bindings)
+                           bindings=bindings)
         except (FxError, OSError, RuntimeError, ValueError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -165,8 +163,8 @@ class MiddleEffectOptions(EffectSetup):
         return {"FINISHED"}
 
 
-class NINESYNC_FX_OT_middle_apply(bpy.types.Operator, MiddleEffectOptions, ImportHelper, _MiddleMesh):
-    bl_idname = "ninesync_fx.middle_apply"
+class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, ImportHelper, _EffectMesh):
+    bl_idname = "ninesync_fx.apply_effect"
     bl_label = "Apply Effect (.fx)"
     bl_description = "Apply an MME effect to the selected mesh"
     bl_options = {"REGISTER", "UNDO"}
@@ -256,13 +254,13 @@ class NINESYNC_FX_OT_middle_apply(bpy.types.Operator, MiddleEffectOptions, Impor
                 bpy.data.lights.remove(data)
 
 
-class NINESYNC_FX_OT_middle_remove(bpy.types.Operator, _MiddleMesh):
-    bl_idname = "ninesync_fx.middle_remove"
-    bl_label = "Remove Experimental MME FX from Model"
+class NINESYNC_FX_OT_remove_effect(bpy.types.Operator, _EffectMesh):
+    bl_idname = "ninesync_fx.remove_effect"
+    bl_label = "Remove Effect"
     bl_options = {"REGISTER", "UNDO"}
 
     target: EnumProperty(name="Destination", items=(
-        *_TARGETS, (RENDER, "Saved Scene Effect", "Remove a saved scene-render assignment"),
+        *_TARGETS,
     ))
 
     def invoke(self, context, event):
@@ -278,9 +276,9 @@ class NINESYNC_FX_OT_middle_remove(bpy.types.Operator, _MiddleMesh):
         return {"FINISHED"}
 
 
-class NINESYNC_FX_OT_middle_retarget(bpy.types.Operator, _MiddleMesh):
-    bl_idname = "ninesync_fx.middle_retarget"
-    bl_label = "Retarget Experimental MME Controller"
+class NINESYNC_FX_OT_retarget_fx_controller(bpy.types.Operator, _EffectMesh):
+    bl_idname = "ninesync_fx.retarget_fx_controller"
+    bl_label = "Retarget FX Controller"
     bl_options = {"REGISTER", "UNDO"}
 
     target: EnumProperty(name="Destination", items=_TARGETS)
@@ -306,8 +304,8 @@ class NINESYNC_FX_OT_middle_retarget(bpy.types.Operator, _MiddleMesh):
         return {"FINISHED"}
 
 
-def menu_middle_effects(self, context):
-    if _MiddleMesh.poll(context):
+def menu_model_effects(self, context):
+    if _EffectMesh.poll(context):
         self.layout.separator()
-        self.layout.operator("ninesync_fx.middle_retarget")
-        self.layout.operator("ninesync_fx.middle_remove")
+        self.layout.operator("ninesync_fx.retarget_fx_controller")
+        self.layout.operator("ninesync_fx.remove_effect")

@@ -8,8 +8,8 @@ from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
 from ...fx.params import fx_vs_globals
 from ...fx.semantics import fx_classify_global
-from ...runtime.middle.analysis import DEFORM, analyze
-from ...runtime.middle.material_morphs import model_root
+from ...runtime.live_fx.analysis import DEFORM, analyze
+from ...runtime.live_fx.material_morphs import model_root
 
 
 def shader_controls(program):
@@ -57,7 +57,7 @@ def matching_model(context, model):
 
 
 def requires_sun(path, destination):
-    # Material and raster execution both supply the MME fallback light.
+    # Material effects supply the MME fallback light.
     if destination != DEFORM:
         return False
     facts = analyze(path, destination=DEFORM)

@@ -1,4 +1,4 @@
-"""Headless integration and evidence for the three experimental MME destinations."""
+"""Headless integration and evidence for live material and deformation destinations."""
 
 import argparse
 import os
@@ -17,14 +17,14 @@ paths.prepare("ninesync_fx")
 
 from ninesync_fx.fx.errors import FxError
 from ninesync_fx.fx.loader import fx_parse_file
-from ninesync_fx.runtime.middle.analysis import analyze
-from ninesync_fx.runtime.middle.targets import DEFORM, MATERIAL, apply, inspect_bindings, remove, retarget
+from ninesync_fx.runtime.live_fx.analysis import analyze
+from ninesync_fx.runtime.live_fx.targets import DEFORM, MATERIAL, apply, inspect_bindings, remove, retarget
 
 
 FIX = Path(__file__).resolve().parent / "fixtures"
-TOON = FIX / "middle" / "model_toon.fx"
-WAVE = FIX / "middle" / "model_wave.fx"
-SCREEN = FIX / "middle" / "screen.fx"
+TOON = FIX / "live_fx" / "model_toon.fx"
+WAVE = FIX / "live_fx" / "model_wave.fx"
+SCREEN = FIX / "live_fx" / "screen.fx"
 FRAMES = (1, 10, 20)
 CONTROL = {1: 0.25, 10: 0.5, 20: 0.9}
 BONE = {1: 0.0, 10: 0.2, 20: -0.1}
@@ -214,8 +214,8 @@ def modifier_port(mod, name):
 
 
 def owned_counts():
-    groups = [g for g in bpy.data.node_groups if g.get("ninesync_middle_token")]
-    material = [m for m in bpy.data.materials if m.get("ninesync_middle_token")]
+    groups = [g for g in bpy.data.node_groups if g.get("ninesync_fx_token")]
+    material = [m for m in bpy.data.materials if m.get("ninesync_fx_token")]
     drivers = sum(len(g.animation_data.drivers) for g in groups if g.animation_data)
     return len(material), len(groups), drivers, len(bpy.data.meshes), len(bpy.data.objects)
 
@@ -424,7 +424,7 @@ def run(output, corpus):
     alternative.name = "MME Control"
     warm_ms = elapsed(lambda: apply(obj, WAVE, DEFORM), 20)
     assert not apply(obj, WAVE, DEFORM).rebuilt
-    demo = output / "middle-converters.blend"
+    demo = output / "live-fx.blend"
     scene.frame_set(10)
     render(scene, output / "combined-after.exr", 10)
     scene.render.filepath = "//"

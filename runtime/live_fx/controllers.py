@@ -5,14 +5,14 @@ from dataclasses import dataclass
 
 from ...fx.errors import FxUnsupported
 
-CONTROL_DATA = "ninesync_middle_controls"
-CONTROL_REF = "ninesync_middle_ref_"
-CONTROL_REST = "ninesync_middle_bone_rest"
-CONTROL_RIG = "ninesync_middle_bone_rig"
-CONTROL_REST_LIVE = "ninesync_middle_bone_rest_live"
-CONTROL_REST_DATA = "ninesync_middle_bone_rest_data"
-CONTROL_ABSENT_MORPHS = "ninesync_middle_absent_morphs"
-CONTROL_ROTATION_MODE = "ninesync_middle_rotation_mode"
+CONTROL_DATA = "ninesync_fx_controls"
+CONTROL_REF = "ninesync_fx_ref_"
+CONTROL_REST = "ninesync_fx_bone_rest"
+CONTROL_RIG = "ninesync_fx_bone_rig"
+CONTROL_REST_LIVE = "ninesync_fx_bone_rest_live"
+CONTROL_REST_DATA = "ninesync_fx_bone_rest_data"
+CONTROL_ABSENT_MORPHS = "ninesync_fx_absent_morphs"
+CONTROL_ROTATION_MODE = "ninesync_fx_rotation_mode"
 AXES = "XZY"
 
 
@@ -298,12 +298,12 @@ def binding_diagnostics(core, scene, *, include_stored=True):
         if not target or scene.objects.get(target.name) != target:
             continue
         try:
-            _target, sources = resolve(scene, target, "(self)", item, 1, {}, core["ninesync_middle_units"])
+            _target, sources = resolve(scene, target, "(self)", item, 1, {}, core["ninesync_fx_units"])
             if not isinstance(sources[0], AbsentMorph):
                 messages.append(f"{global_name}: previously absent morph {item!r} is now present; rebuild the effect.")
         except FxUnsupported as error:
             messages.append(f"{global_name}: {error}")
-    for name in json.loads(core.get("ninesync_middle_optional_controls", "[]")):
+    for name in json.loads(core.get("ninesync_fx_optional_controls", "[]")):
         if any(name in (candidate.name, candidate.get("ninesync_mme_name")) for candidate in scene.objects):
             messages.append(f"Optional controller {name!r} is now present; rebuild the effect.")
     curves = {curve.data_path: curve for curve in core.animation_data.drivers} if core.animation_data else {}
@@ -312,7 +312,7 @@ def binding_diagnostics(core, scene, *, include_stored=True):
         if not target or scene.objects.get(target.name) != target:
             messages.append(f"{global_name}: controller {name!r} is missing from the scene.")
             continue
-        contextual_owner = name.lower() == "(offscreenowner)" and core.get("ninesync_middle_offscreen_owner") == target
+        contextual_owner = name.lower() == "(offscreenowner)" and core.get("ninesync_fx_offscreen_owner") == target
         if include_stored and name.lower() != "(self)" and not contextual_owner and name not in (target.name, target.get("ninesync_mme_name")):
             messages.append(f"{global_name}: {name!r} uses the stored object {target.name!r}.")
         for node_name in filter(None, nodes):
@@ -403,7 +403,7 @@ def retarget(core, scene, obj, name, replacement, *, validate_only=False):
     for global_name, ref, item, size, nodes, *metadata in json.loads(core.get(CONTROL_DATA, "[]")):
         if ref == name:
             base, dims = metadata if metadata else ("f", None)
-            target, sources = resolve(scene, obj, ref, item, size, {name: replacement}, core["ninesync_middle_units"],
+            target, sources = resolve(scene, obj, ref, item, size, {name: replacement}, core["ninesync_fx_units"],
                                       base=base, dims=dims)
             plans.append((global_name, target, [(core.nodes[n].outputs[0], src)
                                                  for n, src in zip(nodes, sources) if n]))

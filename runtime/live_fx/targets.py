@@ -1,4 +1,4 @@
-"""Apply, update and remove experimental FX on an explicit Blender mesh."""
+"""Apply, update and remove FX on an existing Blender mesh."""
 
 from dataclasses import dataclass
 import json
@@ -11,7 +11,7 @@ from ...common.digest import digest
 from ...fx.errors import FxUnsupported
 from ...nodes.material_compile import mme_tree_signature
 from ...nodes.library_store import mme_group_closure
-from .analysis import DEFORM, MATERIAL, RENDER, analyze
+from .analysis import DEFORM, MATERIAL, analyze
 from .compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, MANUAL_LIGHT, compile_core, validate_base_image, is_mmd_material, has_sphere_map
 from .controllers import binding_diagnostics, retarget as retarget_core, saved_bindings
 from .images import discard_unused, views_current
@@ -21,13 +21,13 @@ from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, ligh
 from .vertex import VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node, install as install_vertex, uninstall as uninstall_vertex
 
 
-OWNER = "ninesync_middle_owner"
-TOKEN = "ninesync_middle_token"
-ORIGINAL = "ninesync_middle_original"
-CORE_NODE = "ninesync_middle_core_node"
-STAGE_NODE = "ninesync_middle_edit_node"
-SOURCE = "ninesync_middle_source"
-SIGNATURE = "ninesync_middle_signature"
+OWNER = "ninesync_fx_owner"
+TOKEN = "ninesync_fx_token"
+ORIGINAL = "ninesync_fx_original"
+CORE_NODE = "ninesync_fx_core_node"
+STAGE_NODE = "ninesync_fx_edit_node"
+SOURCE = "ninesync_fx_source"
+SIGNATURE = "ninesync_fx_signature"
 PROFILE = 32
 AUTO = "AUTO"
 
@@ -58,7 +58,7 @@ def _deformer(obj):
     found = [mod for mod in obj.modifiers if mod.type == "NODES" and mod.node_group
              and mod.node_group.get(TOKEN)]
     if any(mod.node_group.get(OWNER) != obj for mod in found):
-        raise FxUnsupported("The experimental modifier belongs to a different object.")
+        raise FxUnsupported("The FX modifier belongs to a different object.")
     if len(found) > 1:
         raise FxUnsupported("Multiple copies of the owned modifier exist. Keep one before updating it.")
     return found[0] if found else None
@@ -132,7 +132,7 @@ def _validate_material(obj, slot, index):
         return material, None
     if material.get(OWNER) != obj:
         raise FxUnsupported("The selected override belongs to a different object.")
-    if material.get("ninesync_middle_slot") != index:
+    if material.get("ninesync_fx_slot") != index:
         raise FxUnsupported("The overridden slot moved. Remove its override before applying the new subset.")
     original = material.get(ORIGINAL)
     if original is None:
@@ -144,12 +144,12 @@ def _current(obj, target, slot):
     if target == MATERIAL:
         material = _slot(obj, slot).material
         if not material or not material.get(TOKEN) or material.get(OWNER) != obj:
-            raise FxUnsupported("The selected slot has no owned experimental material.")
+            raise FxUnsupported("The selected slot has no FX material override.")
         return material, material.node_tree, material[TOKEN]
     if target == DEFORM:
         mod = _deformer(obj)
         if mod is None:
-            raise FxUnsupported("The object has no owned experimental deformer.")
+            raise FxUnsupported("The object has no FX deformer.")
         return mod, mod.node_group, mod.node_group[TOKEN]
     raise FxUnsupported(f"Unknown target {target!r}.")
 
@@ -160,8 +160,8 @@ def _new_material(obj, slot, index, original, core, token, result):
         result.diffuse_color = original.diffuse_color
         result.surface_render_method = "DITHERED"
         result[OWNER], result[TOKEN], result[ORIGINAL] = obj, token, original
-        result["ninesync_middle_slot"] = index
-        result["ninesync_middle_original_link"] = link
+        result["ninesync_fx_slot"] = index
+        result["ninesync_fx_original_link"] = link
         tree = result.node_tree
         tree.nodes.clear()
         node = tree.nodes.new("ShaderNodeGroup")
@@ -207,7 +207,7 @@ def _new_deformer(obj, core, token, modifier_index):
         stage_out = stage.nodes.new("NodeGroupOutput")
         stage_out.location.x = 240
         stage.links.new(stage_in.outputs["Geometry"], stage_out.inputs["Geometry"])
-        stage["ninesync_middle_initial_stage"] = mme_tree_signature(stage)
+        stage["ninesync_fx_initial_stage"] = mme_tree_signature(stage)
 
         group_in = wrapper.nodes.new("NodeGroupInput")
         group_in.location.x = -300
@@ -240,15 +240,9 @@ def _new_deformer(obj, core, token, modifier_index):
 
 
 def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, image=None, light=None,
-          modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None,
-          scene_members=None, offscreen_owner=None, reset_targets=None,
-          ground_shadows=None, ground_shadow_brightness=None, self_shadow_mode=None, self_shadow_distance=None,
-          replay_frames=None, render_progress=None, automatic_history=False, outline_width=None, outline_mode=None,
-          replay_elapsed_seconds=None):
+          modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None):
     """Apply one target. Material slots and optional modifier positions are zero-based."""
     scene = scene if scene is not None else bpy.context.scene
-    if (replay_frames is not None or replay_elapsed_seconds is not None) and target != RENDER:
-        raise FxUnsupported('An explicit frame replay requires the Rendered Scene destination.')
     if target == AUTO:
         target = MATERIAL
     _require_model(obj, scene)
@@ -262,18 +256,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         raise FxUnsupported("Blender units per MMD unit must be positive and finite.")
     if light is not None and (light == obj or scene.objects.get(light.name) != light):
         raise FxUnsupported("The light direction source must be another object in the destination scene.")
-    if target == RENDER:
-        if pass_context is not None:
-            raise FxUnsupported('Supply scene members for ordered rendering instead of a node pass context.')
-        from .raster_targets import apply_render
-        return apply_render(obj,path,scene=scene,units=units,light=light,members=scene_members,
-                            owner=offscreen_owner,bindings=bindings,force_rebuild=force_rebuild,
-                            reset_targets=reset_targets,ground_shadows=ground_shadows,
-                            ground_shadow_brightness=ground_shadow_brightness,
-                            self_shadow_mode=self_shadow_mode,self_shadow_distance=self_shadow_distance,
-                            replay_frames=replay_frames, progress=render_progress, automatic_history=automatic_history,
-                            outline_width=outline_width, outline_mode=outline_mode,
-                            replay_elapsed_seconds=replay_elapsed_seconds)
+
     original = selected_slot = existing = wrapper = None
     explicit_image = image
     if target == MATERIAL:
@@ -318,7 +301,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 continue
             shader = _core_node(material.node_tree, material[TOKEN]).node_tree
             vertex = shader.get(VERTEX_CORE)
-            if (vertex and (vertex.get("ninesync_middle_vertex_deforms") or vertex.get("ninesync_middle_instance_loops"))
+            if (vertex and (vertex.get("ninesync_fx_vertex_deforms") or vertex.get("ninesync_fx_instance_loops"))
                     and shader.get(SOURCE) == str(facts.path)):
                 raise FxUnsupported("The same FX already supplies material vertex deformation. Remove that copy before adding standalone deformation.")
     if target not in facts.targets:
@@ -343,12 +326,12 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             raise FxUnsupported("Place the material vertex-input stage after the model's other modifiers.")
     if existing and ((target == MATERIAL and (existing.users - int(existing.use_fake_user) > 1))
                      or (target == DEFORM and wrapper.users > 1)):
-        raise FxUnsupported("The experimental output is shared. Make its destination independent before updating.")
+        raise FxUnsupported("The FX output is shared. Make its destination independent before updating.")
     used_bindings = saved_bindings(old) if old else {}
     if old_vertex:
         used_bindings.update(saved_bindings(old_vertex))
     if old:
-        for name in json.loads(old.get("ninesync_middle_pass_binding_names", "[]")):
+        for name in json.loads(old.get("ninesync_fx_pass_binding_names", "[]")):
             used_bindings.pop(name, None)
     if bindings:
         used_bindings.update(bindings)
@@ -377,14 +360,14 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         messages = binding_diagnostics(old, scene, include_stored=False)
         if old_vertex:
             messages += binding_diagnostics(old_vertex, scene, include_stored=False)
-        if (old.get("ninesync_middle_scene") == scene
-                and old.get("ninesync_middle_image") == image
-                and old.get("ninesync_middle_light") == light
-                and old.get("ninesync_middle_camera") == scene.camera and not messages
+        if (old.get("ninesync_fx_scene") == scene
+                and old.get("ninesync_fx_image") == image
+                and old.get("ninesync_fx_light") == light
+                and old.get("ninesync_fx_camera") == scene.camera and not messages
                 and views_current([old] + ([old_vertex] if old_vertex else []), scene)):
-            if old.get("ninesync_middle_samples_base"):
+            if old.get("ninesync_fx_samples_base"):
                 validate_base_image(image)
-            warnings = tuple(filter(None, old.get("ninesync_middle_warnings", "").splitlines()))
+            warnings = tuple(filter(None, old.get("ninesync_fx_warnings", "").splitlines()))
             return Result(existing, old, "PARTIAL" if warnings else "SUPPORTED", warnings, False)
 
     kind = "ShaderNodeTree" if target == MATERIAL else "GeometryNodeTree"
@@ -411,7 +394,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         if interpolation:
             vertex = bpy.data.node_groups.new(f"MME FX Vertices | {facts.path.stem}", "GeometryNodeTree")
             vertex[TOKEN] = token
-            vertex["ninesync_middle_slot"] = slot
+            vertex["ninesync_fx_slot"] = slot
             stage = vertex_stage(obj)
             if stage and obj.modifiers.find(stage.name) != len(obj.modifiers) - 1:
                 raise FxUnsupported("Place the material vertex-input stage after the model's other modifiers.")
@@ -419,11 +402,11 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         warnings = compile_core(core, target, facts, obj, scene, original, image, used_bindings, units, light,
                                 vertex_tree=vertex, attribute_prefix="nsfx_" + vertex[VERTEX_NAMESPACE] + "_" if vertex else None,
                                 vertex_slot=slot, pass_context=pass_context, light_material=light_material)
-        if (vertex and not vertex.get("ninesync_middle_vertex_attributes")
-                and not vertex.get("ninesync_middle_vertex_deforms") and not vertex.get("ninesync_middle_instance_loops")):
+        if (vertex and not vertex.get("ninesync_fx_vertex_attributes")
+                and not vertex.get("ninesync_fx_vertex_deforms") and not vertex.get("ninesync_fx_instance_loops")):
             _free(bpy.data.node_groups, vertex)
             vertex = None
-        if vertex and (vertex.get("ninesync_middle_vertex_deforms") or vertex.get("ninesync_middle_instance_loops")):
+        if vertex and (vertex.get("ninesync_fx_vertex_deforms") or vertex.get("ninesync_fx_instance_loops")):
             deformer = _deformer(obj)
             if deformer and _core_node(deformer.node_group, deformer.node_group[TOKEN]).node_tree.get(SOURCE) == str(facts.path):
                 raise FxUnsupported("The same FX already supplies standalone deformation. Remove that copy before applying the full material FX.")
@@ -435,27 +418,27 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             core[VERTEX_CORE] = vertex
             vertex[SOURCE], vertex[SIGNATURE] = str(facts.path), signature
         core[SOURCE], core[SIGNATURE] = str(facts.path), signature
-        core["ninesync_middle_scene"] = scene
-        core["ninesync_middle_technique"] = facts.technique.name
-        core["ninesync_middle_pass"] = pass_type or "auto"
+        core["ninesync_fx_scene"] = scene
+        core["ninesync_fx_technique"] = facts.technique.name
+        core["ninesync_fx_pass"] = pass_type or "auto"
         if target == MATERIAL:
-            core["ninesync_middle_units"] = units
-            core["ninesync_middle_live_light"] = True
+            core["ninesync_fx_units"] = units
+            core["ninesync_fx_live_light"] = True
             if explicit_image:
-                core["ninesync_middle_explicit_image"] = explicit_image
+                core["ninesync_fx_explicit_image"] = explicit_image
         if scene.camera:
-            core["ninesync_middle_camera"] = scene.camera
+            core["ninesync_fx_camera"] = scene.camera
         if image:
-            core["ninesync_middle_image"] = image
-            core["ninesync_middle_samples_base"] = any(
+            core["ninesync_fx_image"] = image
+            core["ninesync_fx_samples_base"] = any(
                 (n.type == "TEX_IMAGE" and n.image == image) or
                 (n.bl_idname == "GeometryNodeImageTexture" and n.inputs["Image"].default_value == image)
                 for tree in mme_group_closure([core] + ([vertex] if vertex else [])) for n in tree.nodes)
         if light:
-            core["ninesync_middle_light"] = light
+            core["ninesync_fx_light"] = light
             mode = light_material.get(LIGHT_TRANSFORM, LIGHT_AUTO) if light_material else LIGHT_AUTO
-            core["ninesync_middle_uses_light_rotation"] = light_uses_rotation(light, mode)
-        core["ninesync_middle_warnings"] = "\n".join(warnings)
+            core["ninesync_fx_uses_light_rotation"] = light_uses_rotation(light, mode)
+        core["ninesync_fx_warnings"] = "\n".join(warnings)
         if vertex:
             if old_vertex:
                 _swap_core(vertex_wrapper, vertex_group_node, vertex)
@@ -496,19 +479,6 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
 
 
 def inspect_bindings(obj, target, *, slot=0, scene=None):
-    if target == RENDER:
-        from .raster_targets import CONFIG
-        data=obj.get(CONFIG)
-        if data is None:return ('The selected mesh has no owned rendered scene.',)
-        result=[];source_scene=scene or bpy.context.scene
-        for row in data['members'].values():
-            source=row['obj']
-            if source is None or source_scene.objects.get(source.name)!=source:
-                result.append(f"Rendered scene member {row['name']!r} is missing.")
-            for name,source in row.get('bindings',{}).items():
-                if source is None or source_scene.objects.get(source.name)!=source:
-                    result.append(f'Controller {name!r} is missing from the rendered scene.')
-        return tuple(result)
     _destination, wrapper, token = _current(obj, target, slot)
     core = _core_node(wrapper, token).node_tree
     result = binding_diagnostics(core, scene or bpy.context.scene)
@@ -528,23 +498,20 @@ def inspect_bindings(obj, target, *, slot=0, scene=None):
 def retarget(obj, target, name, replacement, *, slot=0, scene=None):
     scene = scene or bpy.context.scene
     _require_model(obj, scene)
-    if target == RENDER:
-        from .raster_targets import retarget_render
-        return retarget_render(obj,name,replacement,scene)
     if name.lower() == "(offscreenowner)":
         raise FxUnsupported("The effect specialist supplies (OffscreenOwner). Update the pass context to change it.")
     destination, wrapper, token = _current(obj, target, slot)
     if (target == DEFORM and wrapper.users > 1) or (target == MATERIAL and destination.users > 1):
-        raise FxUnsupported("The experimental output is shared.")
+        raise FxUnsupported("The FX output is shared.")
     core = _core_node(wrapper, token).node_tree
     if core.users > 1:
-        raise FxUnsupported("The experimental core is shared.")
+        raise FxUnsupported("The FX core is shared.")
     cores = [core] + ([core[VERTEX_CORE]] if core.get(VERTEX_CORE) else [])
     if core.get(VERTEX_CORE):
         _vertex_wrapper, vertex_group_node = vertex_node(obj, token)
         if vertex_group_node.node_tree != core[VERTEX_CORE] or core[VERTEX_CORE].users > 2:
             raise FxUnsupported("The material's vertex core is shared or its connection changed.")
-    if name in json.loads(core.get("ninesync_middle_pass_binding_names", "[]")):
+    if name in json.loads(core.get("ninesync_fx_pass_binding_names", "[]")):
         raise FxUnsupported(f"The effect specialist supplies {name!r}. Update the pass mapping to change it.")
     affected = [group for group in cores if name in saved_bindings(group)]
     if not affected:
@@ -557,16 +524,13 @@ def retarget(obj, target, name, replacement, *, slot=0, scene=None):
 
 def remove(obj, target, *, slot=0, scene=None):
     _require_model(obj, scene or bpy.context.scene)
-    if target == RENDER:
-        from .raster_targets import remove_render
-        return remove_render(obj)
     destination, wrapper, token = _current(obj, target, slot)
     core = _core_node(wrapper, token).node_tree
     vertex = core.get(VERTEX_CORE)
     if target == MATERIAL:
         ref = _slot(obj, slot)
         original = destination.get(ORIGINAL)
-        link = destination["ninesync_middle_original_link"]
+        link = destination["ninesync_fx_original_link"]
         if original is None:
             raise FxUnsupported("The override's original material is unavailable.")
         if vertex:
@@ -586,7 +550,7 @@ def remove(obj, target, *, slot=0, scene=None):
         _free(bpy.data.materials, destination)
     else:
         stage = next((node.node_tree for node in wrapper.nodes if node.get(STAGE_NODE) == token), None)
-        if stage and stage.get(TOKEN) == token and mme_tree_signature(stage) != stage.get("ninesync_middle_initial_stage"):
+        if stage and stage.get(TOKEN) == token and mme_tree_signature(stage) != stage.get("ninesync_fx_initial_stage"):
             stage.use_fake_user = True
         obj.modifiers.remove(destination)
         _free(bpy.data.node_groups, wrapper)

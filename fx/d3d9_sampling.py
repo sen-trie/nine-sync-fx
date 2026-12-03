@@ -176,7 +176,7 @@ class _Sampler:
                               spatial_filters=tuple(SPATIAL_CODES[mode] for mode in spatial_filters))
 
 
-_session = ContextVar("middle_d3d9_sampling", default=None)
+_session = ContextVar("fx_d3d9_sampling", default=None)
 
 
 @contextmanager

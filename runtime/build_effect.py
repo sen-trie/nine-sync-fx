@@ -106,7 +106,7 @@ def mme_build_effect(*args, **kwargs):
 # The stale and queued-rebuild marks are cleared after the built values are recorded: scene updates during the build
 # compare against the old values and would mark the effect stale again.
 def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_path, unit, controls, existing=None, force=False):
-    from .middle.render_policy import require_live_effect
+    from .live_fx.render_policy import require_live_effect
 
     program = fx_parse_file(fx_path)
     require_live_effect(fx_path, program=program)

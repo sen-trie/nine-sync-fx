@@ -1,4 +1,4 @@
-"""Verify Blender Undo and Redo through the experimental operator entry point."""
+"""Verify Blender Undo and Redo through the Apply Effect operator."""
 
 from pathlib import Path
 import sys
@@ -6,7 +6,7 @@ import sys
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from t_middle_converters import MATERIAL, TOON, add_empty, make_model, set_scene
+from t_live_fx_converters import MATERIAL, TOON, add_empty, make_model, set_scene
 import ninesync_fx
 
 
@@ -20,11 +20,11 @@ def run():
     add_empty(scene, "MME Control", (0.5, 0, 0))
     light = add_empty(scene, "Direction source", (0, 0, 2))
     assert bpy.ops.ed.undo_push(message="Original model") == {"FINISHED"}
-    assert bpy.ops.ninesync_fx.middle_apply(filepath=str(TOON), target=MATERIAL, slot=1,
+    assert bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), target=MATERIAL, slot=1,
                                            light=light.name) == {"FINISHED"}
     active_name = bpy.data.objects[name].material_slots[1].material.name
     assert active_name != original_name
-    assert bpy.ops.ed.undo_push(message="Model with experimental material") == {"FINISHED"}
+    assert bpy.ops.ed.undo_push(message="Model with FX material") == {"FINISHED"}
     assert bpy.ops.ed.undo() == {"FINISHED"}
     assert bpy.data.objects[name].material_slots[1].material.name == original_name
     assert bpy.ops.ed.redo() == {"FINISHED"}

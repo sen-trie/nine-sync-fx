@@ -25,19 +25,19 @@ from ...common.scene_utils import (
 )
 from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
-from ...runtime.middle.analysis import DEFORM, analyze
-from ...runtime.middle.render_policy import require_live_effect
-from ...runtime.middle.morph_controls import bind_morphs, can_bind, effect_shape_keys, save_morph_controls
+from ...runtime.live_fx.analysis import DEFORM, analyze
+from ...runtime.live_fx.render_policy import require_live_effect
+from ...runtime.live_fx.morph_controls import bind_morphs, can_bind, effect_shape_keys, save_morph_controls
 from ...runtime.effect_files import mme_find_effect
-from ...runtime.middle.targets import AUTO
+from ...runtime.live_fx.targets import AUTO
 from ..helpers import accessory_visibility_keyed
 from ..hook_entry import (
     clean_hook,
     report_hook,
 )
 from ..relink import refuse_if_outdated
-from .middle import MiddleEffectOptions, _MiddleMesh, automatic_destination, default_import_scale
-from .middle_setup import companion_effect, matching_model, shader_controls
+from .apply_effect import ModelEffectOptions, _EffectMesh, automatic_destination, default_import_scale
+from .model_effect_setup import companion_effect, matching_model, shader_controls
 
 
 class NINESYNC_FX_OT_key_accessory_visibility(Operator):
@@ -73,7 +73,7 @@ class NINESYNC_FX_OT_key_accessory_visibility(Operator):
         return {"FINISHED"}
 
 
-class NINESYNC_FX_OT_import_accessory(Operator, MiddleEffectOptions, ImportHelper):
+class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper):
     bl_idname = "import_scene.ninesync_fx_accessory"
     bl_label = "Import Standalone Accessory (.x)"
     bl_description = "Import an MMD accessory mesh and optionally build its companion effect"
@@ -222,7 +222,7 @@ class NINESYNC_FX_OT_import_accessory(Operator, MiddleEffectOptions, ImportHelpe
                     child.hide_set(True)
             root["mmd_bridge_accessory"] = True
             root["mme_tr"] = 1.0
-            result = self.apply_effect(context, mesh, source, self.scale, owner=None if control else root,
+            result = self.apply_effect(context, mesh, source, self.scale,
                                        destination=destination, bindings={control: root} if control else None)
             if "FINISHED" in result and control:
                 if self.bind_shape_keys:
@@ -256,7 +256,7 @@ class NINESYNC_FX_OT_import_accessory(Operator, MiddleEffectOptions, ImportHelpe
             if len(names) != 1:
                 self.report({"ERROR"}, rpt_("Select one .fx file to apply to the active mesh."))
                 return {"CANCELLED"}
-            if not self.preview and not _MiddleMesh.poll(context):
+            if not self.preview and not _EffectMesh.poll(context):
                 self.report({"ERROR"}, rpt_("Select a mesh in Object Mode before applying an effect."))
                 return {"CANCELLED"}
             path = os.path.join(folder, fx_files[0])

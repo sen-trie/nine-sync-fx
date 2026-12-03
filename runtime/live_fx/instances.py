@@ -31,7 +31,7 @@ def loop_fields(env):
         return env.instance_fields
     B = env.backend
     counts, variables = [], {}
-    name = "nsfx_" + B.tree["ninesync_middle_token"] + "_instance"
+    name = "nsfx_" + B.tree["ninesync_fx_token"] + "_instance"
     dependent = _dependent_counts(env.analysis.loops)
     if dependent:
         for ordinal, (variable, _, _) in enumerate(env.analysis.loops):
@@ -153,6 +153,6 @@ def duplicate(env, geometry):
     B.links.new(geometry.socket, instance.inputs["Instance"])
     realize = B.new("GeometryNodeRealizeInstances")
     B.links.new(instance.outputs[0], realize.inputs[0])
-    B.tree["ninesync_middle_instance_loops"] = True
+    B.tree["ninesync_fx_instance_loops"] = True
     env.warnings.add("Instance loops duplicate the evaluated mesh before vertex shading; large counts increase memory use.")
     return MmeSock(realize.outputs[0])

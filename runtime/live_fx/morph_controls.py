@@ -13,8 +13,8 @@ from ...fx.types import fx_resolve_type
 from .controllers import DriverSource, resolve
 
 
-MORPH_CONTROLS = "ninesync_middle_morph_controls"
-MORPH_MODEL = "ninesync_middle_morph_model"
+MORPH_CONTROLS = "ninesync_fx_morph_controls"
+MORPH_MODEL = "ninesync_fx_morph_model"
 _VARIABLE = "ninesync_morph"
 
 

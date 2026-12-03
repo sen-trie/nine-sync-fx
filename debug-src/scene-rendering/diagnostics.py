@@ -5,8 +5,8 @@ from contextvars import ContextVar
 import numpy as np
 
 
-active_capture = ContextVar("middle_render_capture", default=None)
-trace_divisions = ContextVar("middle_trace_divisions", default=False)
+active_capture = ContextVar("fx_render_capture", default=None)
+trace_divisions = ContextVar("fx_trace_divisions", default=False)
 
 
 @contextmanager

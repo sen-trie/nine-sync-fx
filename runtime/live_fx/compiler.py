@@ -37,7 +37,7 @@ MATERIAL_PATHS = {
 LIGHT_VECTOR = "ninesync_mme_light_direction"
 MANUAL_LIGHT = "ninesync_mme_manual_light"
 DEFAULT_LIGHT_DIRECTION = (.5, -.5, -1.0)
-LIVE_LIGHT = "ninesync_middle_live_light"
+LIVE_LIGHT = "ninesync_fx_live_light"
 
 
 def material_light_source(material, light, kind, index):
@@ -771,8 +771,8 @@ class ModelInputs:
     def finish(self):
         if self.pass_context:
             if self.pass_context.owner:
-                self.backend.tree["ninesync_middle_offscreen_owner"] = self.pass_context.owner
-            self.backend.tree["ninesync_middle_pass_binding_names"] = json.dumps(sorted(self.pass_context.bindings))
+                self.backend.tree["ninesync_fx_offscreen_owner"] = self.pass_context.owner
+            self.backend.tree["ninesync_fx_pass_binding_names"] = json.dumps(sorted(self.pass_context.bindings))
         if self.material_morphs:
             self.material_morphs.finish()
         tree = self.backend.tree
@@ -808,8 +808,8 @@ class ModelInputs:
             tree[CONTROL_REF + global_name] = target
         tree[CONTROL_DATA] = json.dumps(controls)
         tree[CONTROL_ABSENT_MORPHS] = json.dumps(absent_morphs)
-        tree["ninesync_middle_optional_controls"] = json.dumps(sorted(self.optional_controls))
-        tree["ninesync_middle_units"] = self.units
+        tree["ninesync_fx_optional_controls"] = json.dumps(sorted(self.optional_controls))
+        tree["ninesync_fx_units"] = self.units
         for name, source in self.pending.items():
             node = tree.nodes.get(name)
             if node is None:
@@ -905,7 +905,7 @@ def _geometry(B, env, analysis):
     if env.recover_position:
         if is_passthrough(env, position) and not analysis.loops:
             raise FxUnsupported("The selected vertex shader leaves mesh positions unchanged; use material conversion.")
-        B.tree["ninesync_middle_recovered_position"] = True
+        B.tree["ninesync_fx_recovered_position"] = True
     if not fx_is_numeric(getattr(position, "t", None)) or position.t[1] not in ((3,), (4,)):
         raise FxUnsupported(f"Local position output {analysis.local_position} must be float3 or float4.")
     if position.t[1] == (4,) and B.known(position.c[3]) != 1.0:
@@ -941,7 +941,7 @@ def _geometry(B, env, analysis):
     restore.label = "Retain source corner normals"
     B.links.new(node.outputs["Geometry"], restore.inputs["Mesh"])
     B.links.new(original_normal, restore.inputs["Custom Normal"])
-    B.tree["ninesync_middle_preserved_corner_normals"] = True
+    B.tree["ninesync_fx_preserved_corner_normals"] = True
     B.finish([("Geometry", MmeSock(restore.outputs["Mesh"]), "NodeSocketGeometry")])
 
 

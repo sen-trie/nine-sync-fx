@@ -11,14 +11,14 @@ from mathutils import Vector
 from ...common.constants import NINESYNC_CATEGORY
 from ...fx.errors import FxError
 from ...fx.loader import fx_parse_file
-from ...runtime.middle.analysis import MATERIAL
-from ...runtime.middle.compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, material_light_source
-from ...runtime.middle.controllers import wire
-from ...runtime.middle.scene_inputs import (
+from ...runtime.live_fx.analysis import MATERIAL
+from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, material_light_source
+from ...runtime.live_fx.controllers import wire
+from ...runtime.live_fx.scene_inputs import (
     LIGHT_AUTO, LIGHT_LOCATION, LIGHT_ROTATION, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction,
 )
-from ...runtime.middle.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply
-from ...runtime.middle.vertex import VERTEX_CORE, VERTEX_NODE
+from ...runtime.live_fx.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply
+from ...runtime.live_fx.vertex import VERTEX_CORE, VERTEX_NODE
 
 
 _MMD_PANELS = ("MATERIAL_PT_mmd_tools_material", "MATERIAL_PT_mmd_tools_texture")
@@ -106,8 +106,8 @@ def _core(override):
     return node.node_tree if node else None
 
 
-class NINESYNC_FX_OT_rebuild_middle_material(bpy.types.Operator):
-    bl_idname = "ninesync_fx.rebuild_middle_material"
+class NINESYNC_FX_OT_rebuild_fx_material(bpy.types.Operator):
+    bl_idname = "ninesync_fx.rebuild_fx_material"
     bl_label = "Rebuild FX Material"
     bl_description = "Refresh the material using its current source textures and saved FX assignment"
     bl_options = {"REGISTER", "UNDO"}
@@ -118,18 +118,18 @@ class NINESYNC_FX_OT_rebuild_middle_material(bpy.types.Operator):
         if original is None or context.object.mode != "OBJECT":
             return False
         core = _core(override)
-        return core is not None and "ninesync_middle_pass_binding_names" not in core
+        return core is not None and "ninesync_fx_pass_binding_names" not in core
 
     def execute(self, context):
         override, _ = _materials(context)
         core = _core(override)
-        if core is None or "ninesync_middle_units" not in core:
+        if core is None or "ninesync_fx_units" not in core:
             self.report({"ERROR"}, "Use Apply Effect (.fx) once to update this saved assignment.")
             return {"CANCELLED"}
-        pass_type = core.get("ninesync_middle_pass")
+        pass_type = core.get("ninesync_fx_pass")
         try:
             light = (override.ninesync_mme_light_object if override.get("ninesync_mme_has_light_selection")
-                     else core.get("ninesync_middle_light"))
+                     else core.get("ninesync_fx_light"))
             result = _rebuild(context, core, light, pass_type)
         except (FxError, OSError, RuntimeError, ValueError) as error:
             self.report({"ERROR"}, str(error))
@@ -142,17 +142,17 @@ class NINESYNC_FX_OT_rebuild_middle_material(bpy.types.Operator):
 def _rebuild(context, core, light, pass_type, *, obj=None, slot=None):
     obj = context.active_object if obj is None else obj
     return apply(obj, core[SOURCE], MATERIAL, scene=context.scene, slot=obj.active_material_index if slot is None else slot,
-                 units=core["ninesync_middle_units"], image=core.get("ninesync_middle_explicit_image"),
+                 units=core["ninesync_fx_units"], image=core.get("ninesync_fx_explicit_image"),
                  light=light, force_rebuild=True, pass_type=pass_type if pass_type != "auto" else None)
 
 
 def _bind_pass_light(context, index, material, core, light, *, obj=None):
     rotation = bool(light and light_uses_rotation(light, material.get(LIGHT_TRANSFORM, LIGHT_AUTO)))
-    if (core.get("ninesync_middle_light") == light
-            and (light is None or core.get("ninesync_middle_uses_light_rotation") == rotation)):
+    if (core.get("ninesync_fx_light") == light
+            and (light is None or core.get("ninesync_fx_uses_light_rotation") == rotation)):
         return
     if not core.get(LIVE_LIGHT):
-        _rebuild(context, core, light, core.get("ninesync_middle_pass"), obj=obj, slot=index)
+        _rebuild(context, core, light, core.get("ninesync_fx_pass"), obj=obj, slot=index)
         return
     if light and (context.scene.objects.get(light.name) != light or light == material.get(OWNER)):
         raise FxError("Select a light source in this scene other than the shaded object.")
@@ -164,10 +164,10 @@ def _bind_pass_light(context, index, material, core, light, *, obj=None):
                     kind, index = binding
                     wire(node.outputs[0], material_light_source(material, light, kind, int(index)))
     if light:
-        core["ninesync_middle_light"] = light
-        core["ninesync_middle_uses_light_rotation"] = rotation
+        core["ninesync_fx_light"] = light
+        core["ninesync_fx_uses_light_rotation"] = rotation
     else:
-        for key in ("ninesync_middle_light", "ninesync_middle_uses_light_rotation"):
+        for key in ("ninesync_fx_light", "ninesync_fx_uses_light_rotation"):
             if key in core:
                 del core[key]
 
@@ -202,11 +202,11 @@ def _update_bound_light(material, context, *, selected=False):
     if selected:
         material["ninesync_mme_has_light_selection"] = True
     core = _core(material)
-    if core is None or "ninesync_middle_units" not in core or "ninesync_middle_pass_binding_names" in core:
+    if core is None or "ninesync_fx_units" not in core or "ninesync_fx_pass_binding_names" in core:
         return
     try:
         light = (material.ninesync_mme_light_object if material.get("ninesync_mme_has_light_selection")
-                 else core.get("ninesync_middle_light"))
+                 else core.get("ninesync_fx_light"))
         _bind_pass_light(context, context.active_object.active_material_index, material, core, light)
         if "ninesync_mme_light_error" in material:
             del material["ninesync_mme_light_error"]
@@ -229,7 +229,7 @@ def _set_light_direction(material, value):
 def _set_override_light(material, enabled):
     if enabled and not material.get(MANUAL_LIGHT):
         core = _core(material)
-        light = core.get("ninesync_middle_light") if core else None
+        light = core.get("ninesync_fx_light") if core else None
         mode = material.get(LIGHT_TRANSFORM, LIGHT_AUTO)
         _stored_direction(material, light_world_direction(light, mode) if light else DEFAULT_LIGHT_DIRECTION)
     material[MANUAL_LIGHT] = enabled
@@ -374,7 +374,7 @@ def _save_local_pass(obj, material, core):
     material["ninesync_mme_local_direction"] = tuple(material.get(LIGHT_VECTOR, DEFAULT_LIGHT_DIRECTION))
     material["ninesync_mme_local_manual"] = bool(material.get(MANUAL_LIGHT))
     material["ninesync_mme_local_light_transform"] = material.get(LIGHT_TRANSFORM, LIGHT_AUTO)
-    light = core.get("ninesync_middle_light")
+    light = core.get("ninesync_fx_light")
     if light:
         material["ninesync_mme_local_light"] = light
     elif "ninesync_mme_local_light" in material:
@@ -418,7 +418,7 @@ def configure_shared_passes(obj, context):
         material = slot.material
         if material and material.get(TOKEN) and material.get(ORIGINAL) and material.get(OWNER) == obj:
             core = _core(material)
-            if core and SOURCE in core and "ninesync_middle_units" in core:
+            if core and SOURCE in core and "ninesync_fx_units" in core:
                 groups.setdefault(core[SOURCE], []).append((material, core))
     for source, members in groups.items():
         group = obj.ninesync_mme_passes.get(source)
@@ -426,14 +426,14 @@ def configure_shared_passes(obj, context):
             group = obj.ninesync_mme_passes.add()
             exemplar, core = members[0]
             # Set the initial defaults before linking this record to its slots.
-            group.light = core.get("ninesync_middle_light")
+            group.light = core.get("ninesync_fx_light")
             group["light_transform"] = exemplar.get(LIGHT_TRANSFORM, LIGHT_AUTO)
             group.manual = bool(exemplar.get(MANUAL_LIGHT))
             group.direction = tuple(exemplar.get(LIGHT_VECTOR, DEFAULT_LIGHT_DIRECTION))
             group.name = source
         if group.light is None and not group.get("light_selected"):
-            light = next((core["ninesync_middle_light"] for _, core in members
-                          if core.get("ninesync_middle_light")), None)
+            light = next((core["ninesync_fx_light"] for _, core in members
+                          if core.get("ninesync_fx_light")), None)
             if light:
                 group["setting_light_default"] = True
                 try:
@@ -543,8 +543,8 @@ class _ConvertedMaterialPanel:
         return original is not None
 
 
-class NINESYNC_FX_PT_middle_pass(_ConvertedMaterialPanel, bpy.types.Panel):
-    bl_idname = "NINESYNC_FX_PT_middle_pass"
+class NINESYNC_FX_PT_fx_pass(_ConvertedMaterialPanel, bpy.types.Panel):
+    bl_idname = "NINESYNC_FX_PT_fx_pass"
     bl_label = "MME Pass"
 
     def draw(self, context):
@@ -564,11 +564,11 @@ def _draw_parameter(layout, parameter):
 def draw_mme_pass(layout, obj, override):
     shader = _shader_node(override)
     core = shader.node_tree if shader else None
-    if core and "ninesync_middle_units" in core:
+    if core and "ninesync_fx_units" in core:
         row = layout.row(align=True)
-        row.operator(NINESYNC_FX_OT_rebuild_middle_material.bl_idname, icon="FILE_REFRESH")
+        row.operator(NINESYNC_FX_OT_rebuild_fx_material.bl_idname, icon="FILE_REFRESH")
         row.operator_context = "EXEC_DEFAULT"
-        row.operator("ninesync_fx.middle_remove", text="Remove", icon="X").target = MATERIAL
+        row.operator("ninesync_fx.remove_effect", text="Remove", icon="X").target = MATERIAL
     else:
         layout.label(text="Reapply this FX to update its saved settings.", icon="INFO")
     group = obj.ninesync_mme_passes.get(core.get(SOURCE, "")) if core else None
@@ -578,7 +578,7 @@ def draw_mme_pass(layout, obj, override):
     controls.enabled = not group or not override.ninesync_mme_inherit
     layout = controls
     if LIGHT_VECTOR in override:
-        light = core.get("ninesync_middle_light") if core else None
+        light = core.get("ninesync_fx_light") if core else None
         if light and not override.get("ninesync_mme_has_light_selection"):
             layout.label(text=f"Assigned light: {light.name}", icon="LIGHT")
         if group and override.ninesync_mme_inherit:
@@ -628,8 +628,8 @@ class NINESYNC_FX_OT_select_material_slot(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class NINESYNC_FX_PT_middle_materials(bpy.types.Panel):
-    bl_idname = "NINESYNC_FX_PT_middle_materials"
+class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
+    bl_idname = "NINESYNC_FX_PT_fx_materials"
     bl_label = "MME Materials"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -644,14 +644,9 @@ class NINESYNC_FX_PT_middle_materials(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
-        from ...runtime.middle.raster_targets import CONFIG
-        from ...runtime.middle.analysis import RENDER
         row = layout.row()
         row.operator_context = "INVOKE_DEFAULT"
-        row.operator("ninesync_fx.middle_apply", icon="SHADERFX")
-        if obj.get(CONFIG):
-            layout.label(text="Scene rendering is out of support.", icon="INFO")
-            layout.operator("ninesync_fx.middle_remove", text="Remove Saved Scene Effect", icon="X").target = RENDER
+        row.operator("ninesync_fx.apply_effect", icon="SHADERFX")
         active = obj.active_material_index
         effects = {}
         for index, slot in enumerate(obj.material_slots):

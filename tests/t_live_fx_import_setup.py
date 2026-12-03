@@ -6,17 +6,16 @@ import sys
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from t_middle_converters import set_scene
-from t_middle_pmx import load_importer, model_object, position_camera, resolve_textures
+from t_live_fx_converters import set_scene
+from t_live_fx_pmx import load_importer, model_object, position_camera, resolve_textures
 import harness_fx  # Registers NineSync FX for operator tests.
 from ninesync_fx.fx.loader import fx_parse_file
-from ninesync_fx.runtime.middle.analysis import MATERIAL, RENDER
-from ninesync_fx.runtime.middle.raster_targets import CONFIG
-from ninesync_fx.runtime.middle.render_policy import scene_inputs
-from ninesync_fx.runtime.middle.targets import ORIGINAL, TOKEN, _core_node
-from ninesync_fx.runtime.middle.controllers import saved_bindings
-from ninesync_fx.runtime.middle.morph_controls import accessory_slider, effect_shape_keys
-from ninesync_fx.ui.operators.middle_setup import companion_effect, matching_model, requires_sun
+from ninesync_fx.runtime.live_fx.analysis import MATERIAL
+from ninesync_fx.runtime.live_fx.render_policy import scene_inputs
+from ninesync_fx.runtime.live_fx.targets import ORIGINAL, TOKEN, _core_node
+from ninesync_fx.runtime.live_fx.controllers import saved_bindings
+from ninesync_fx.runtime.live_fx.morph_controls import accessory_slider, effect_shape_keys
+from ninesync_fx.ui.operators.model_effect_setup import companion_effect, matching_model, requires_sun
 
 
 def run(args):
@@ -48,7 +47,6 @@ def run(args):
     animated.value = .25
     animated.keyframe_insert("value", frame=1)
     assert accessory(filepath=str(target), bind_shape_keys=True) == {"FINISHED"}
-    assert CONFIG not in obj
     wrapper = next(mod.node_group for mod in obj.modifiers if mod.type == "NODES" and mod.node_group.get(TOKEN))
     bound = saved_bindings(_core_node(wrapper, wrapper[TOKEN]).node_tree)[target.name]
     assert bound["ninesync_mme_name"] == target.name
@@ -84,7 +82,7 @@ def run(args):
     assert scene_inputs(fx_parse_file(str(shadow.with_suffix(".fx")))) == (True, True)
     before = set(scene.objects)
     for operator, filepath in ((accessory, shadow),
-                               (bpy.ops.ninesync_fx.middle_apply, shadow.with_suffix(".fx"))):
+                               (bpy.ops.ninesync_fx.apply_effect, shadow.with_suffix(".fx"))):
         try:
             operator(filepath=str(filepath))
         except RuntimeError as error:
@@ -106,8 +104,8 @@ def run(args):
         obj.active_material_index = next(i for i, slot in enumerate(obj.material_slots) if slot.name == "\u9854")
         face = args.effects / "ToonDX" / "Toon" / "\u9854.fx"
         assert not any(light.type == "LIGHT" for light in scene.objects)
-        assert not requires_sun(face, MATERIAL) and not requires_sun(face, RENDER)
-        assert bpy.ops.ninesync_fx.middle_apply(filepath=str(face), material_scope="ACTIVE",
+        assert not requires_sun(face, MATERIAL)
+        assert bpy.ops.ninesync_fx.apply_effect(filepath=str(face), material_scope="ACTIVE",
                                               create_sun=True) == {"FINISHED"}
         assert obj.active_material.get(ORIGINAL) and not any(light.type == "LIGHT" for light in scene.objects)
         print("PASS original ToonDX without Sun through Apply Effect", flush=True)

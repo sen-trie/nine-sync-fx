@@ -1,4 +1,4 @@
-"""Pure Middle node implementations and their generated resource bindings."""
+"""Shared FX node implementations and their generated resource bindings."""
 
 from hashlib import sha256
 import json
@@ -11,11 +11,11 @@ from ...nodes.library_store import mme_group_closure
 from ...nodes.socket import MmeSock
 
 
-SEAL = "ninesync_middle_helper_seal"
-BINDING = "ninesync_middle_resource_binding"
-BINDING_IMAGE = "ninesync_middle_binding_image"
-BINDING_CONFIG = "ninesync_middle_binding_config"
-BINDING_SEAL = "ninesync_middle_binding_seal"
+SEAL = "ninesync_fx_helper_seal"
+BINDING = "ninesync_fx_resource_binding"
+BINDING_IMAGE = "ninesync_fx_binding_image"
+BINDING_CONFIG = "ninesync_fx_binding_config"
+BINDING_SEAL = "ninesync_fx_binding_seal"
 
 
 def inputs(backend, fields):
@@ -102,7 +102,7 @@ def binding_seal(group):
 
 
 def helper(backend_type, tree_type, label, revision, fields, emit, *, align_ports=False):
-    key = f"middle:{tree_type}:{label}:r{revision}:v{MME_CORE_VERSION}"
+    key = f"core:{tree_type}:{label}:r{revision}:v{MME_CORE_VERSION}"
 
     def build(group):
         backend = backend_type(group)

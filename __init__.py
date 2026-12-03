@@ -51,8 +51,8 @@ from .ui.properties import (
     NineSyncFXSettings,
 )
 from .ui.operators.accessories import menu_import_accessory
-from .ui.operators.middle import menu_middle_effects
-from .ui.panels.middle_material import (
+from .ui.operators.apply_effect import menu_model_effects
+from .ui.panels.fx_materials import (
     register_material_controls, restore_mmd_panels, route_mmd_material_panels, unregister_material_controls,
 )
 
@@ -128,8 +128,8 @@ def _register_all():
     )
     bpy.types.TOPBAR_MT_file_import.remove(menu_import_accessory)
     bpy.types.TOPBAR_MT_file_import.append(menu_import_accessory)
-    bpy.types.VIEW3D_MT_object.remove(menu_middle_effects)
-    bpy.types.VIEW3D_MT_object.append(menu_middle_effects)
+    bpy.types.VIEW3D_MT_object.remove(menu_model_effects)
+    bpy.types.VIEW3D_MT_object.append(menu_model_effects)
     remove_handlers()
     bpy.app.handlers.frame_change_post.append(mme_frame_handler)
     bpy.app.handlers.load_post.append(mme_load_handler)
@@ -152,7 +152,7 @@ def unregister():
     hooks.remove(hooks.FX_OWNER)
     _mme_runtimes.clear()
     for menu, draw in ((bpy.types.TOPBAR_MT_file_import, menu_import_accessory),
-                       (bpy.types.VIEW3D_MT_object, menu_middle_effects)):
+                       (bpy.types.VIEW3D_MT_object, menu_model_effects)):
         try:
             menu.remove(draw)
         except (ValueError, RuntimeError):

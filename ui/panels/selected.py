@@ -9,9 +9,8 @@ from ...fx.errors import FxError
 from ...fx.loader import fx_parse_file
 from ...fx.techniques import fx_draw_kind
 from ...runtime.effect_files import mme_resolved_path
-from ...runtime.middle.morph_controls import MORPH_CONTROLS, MORPH_MODEL, accessory_slider
-from ...runtime.middle.raster_targets import CONFIG
-from ...runtime.middle.targets import CORE_NODE, OWNER, SOURCE, TOKEN
+from ...runtime.live_fx.morph_controls import MORPH_CONTROLS, MORPH_MODEL, accessory_slider
+from ...runtime.live_fx.targets import CORE_NODE, OWNER, SOURCE, TOKEN
 from ..helpers import (
     draw_wrapped,
     fx_effect_root,
@@ -38,24 +37,16 @@ def _draw_paired_morphs(layout, context, active):
     if active not in (model, accessory) and active.parent != accessory:
         return False
     source = controls["source"]
-    config = model.get(CONFIG)
-    rendered = config and any(row["obj"] == model and row["main"] and row["fx"] == source
-                              for row in config["members"].values())
     deformers = (mod.node_group for mod in model.modifiers if mod.type == "NODES")
     materials = (slot.material for slot in model.material_slots)
     live = any(node.get(CORE_NODE) == owner.get(TOKEN) and node.get(CORE_NODE)
                and node.node_tree and node.node_tree.get(SOURCE) == source
                for owner in (*deformers, *materials) if owner and owner.get(OWNER) == model
                for node in (owner.node_tree if isinstance(owner, bpy.types.Material) else owner).nodes)
-    if not (rendered or live):
+    if not live:
         return False
     layout.label(text=bpy.path.basename(source), icon="SHADERFX")
-    if rendered:
-        layout.label(text="Scene rendering is out of support.", icon="INFO")
-        if not live:
-            return True
-    else:
-        layout.label(text="Live viewport controls.", icon="GEOMETRY_NODES")
+    layout.label(text="Live viewport controls.", icon="GEOMETRY_NODES")
     box = layout.box()
     box.label(text="Shape Keys")
     for record in controls["keys"]:

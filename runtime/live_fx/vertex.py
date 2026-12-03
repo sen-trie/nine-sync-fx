@@ -12,10 +12,10 @@ from ...nodes.socket import MmeSock
 from .node_math import resolved_intrinsic, resolved_spatial_math
 from .position import PositionExec, is_passthrough
 
-VERTEX_CORE = "ninesync_middle_vertex_core"
-VERTEX_OWNER = "ninesync_middle_vertex_owner"
-VERTEX_NODE = "ninesync_middle_vertex_node"
-VERTEX_NAMESPACE = "ninesync_middle_vertex_namespace"
+VERTEX_CORE = "ninesync_fx_vertex_core"
+VERTEX_OWNER = "ninesync_fx_vertex_owner"
+VERTEX_NODE = "ninesync_fx_vertex_node"
+VERTEX_NAMESPACE = "ninesync_fx_vertex_namespace"
 
 
 def stage(obj):
@@ -64,7 +64,7 @@ def install(obj, core, token):
         incoming = links[0].from_socket
         node = wrapper.nodes.new("GeometryNodeGroup")
         node[VERTEX_NODE] = token
-        node.label = f"Slot {core['ninesync_middle_slot']}: {core.name.partition('|')[2].strip()}"
+        node.label = f"Slot {core['ninesync_fx_slot']}: {core.name.partition('|')[2].strip()}"
         node.node_tree = core
         node.location.x = 280 * (sum(bool(other.get(VERTEX_NODE)) for other in wrapper.nodes) - 1)
         output.location.x = node.location.x + 300
@@ -218,7 +218,7 @@ class VertexFields:
             split.label = "Independent positions at material and UV seams"
             B.links.new(capture.outputs["Geometry"], split.inputs["Mesh"])
             geometry = MmeSock(split.outputs["Mesh"])
-            B.tree["ninesync_middle_split_corners"] = True
+            B.tree["ninesync_fx_split_corners"] = True
         index = B.new("GeometryNodeInputMaterialIndex")
         selection = B.cmp("==", MmeSock(index.outputs[0]), float(self.slot))
         remainder = None
@@ -255,7 +255,7 @@ class VertexFields:
             B.feed(setter.inputs["Selection"], selection)
             B.links.new(position.socket, setter.inputs["Position"])
             geometry = MmeSock(setter.outputs["Geometry"])
-            B.tree["ninesync_middle_vertex_deforms"] = True
+            B.tree["ninesync_fx_vertex_deforms"] = True
         if remainder is not None:
             join = B.new("GeometryNodeJoinGeometry")
             B.links.new(geometry.socket, join.inputs["Geometry"])
@@ -271,6 +271,6 @@ class VertexFields:
         self.env.pack_transform_drivers()
         B.finish([("Geometry", geometry, "NodeSocketGeometry")], refine_columns=True)
         self.env.finish()
-        B.tree["ninesync_middle_vertex_attributes"] = len(active)
-        B.tree["ninesync_middle_vertex_map"] = json.dumps({descriptor: self.descriptors[descriptor] for descriptor in active})
+        B.tree["ninesync_fx_vertex_attributes"] = len(active)
+        B.tree["ninesync_fx_vertex_map"] = json.dumps({descriptor: self.descriptors[descriptor] for descriptor in active})
         return tuple(sorted(self.env.warnings))

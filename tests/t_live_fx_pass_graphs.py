@@ -183,7 +183,7 @@ def run(args):
         assert Counter(bool(obj.get("mme_baked")) for obj in draws(scene)) == baked
         reopened = render(scene, args.output, "reopened", 7)
         np.testing.assert_array_equal(image.view(np.uint32), reopened.view(np.uint32))
-    print("PASS ORIGINAL MIDDLE PASS GRAPHS", args.accessory.stem, len(cleaned), flush=True)
+    print("PASS LIVE FX PASS GRAPHS", args.accessory.stem, len(cleaned), flush=True)
 
 
 if __name__ == "__main__":

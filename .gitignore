@@ -1,10 +1,11 @@
 __pycache__/
 *.pyc
 tests/fixtures/out/
-debug-src/
+/debug-src/*
+!/debug-src/scene-rendering/
 
-# Local Middle experiment notes
+# Local handoff and planning notes
 /AGENT_HANDOFF.md
 /EXPERIMENT_PLAN.md
 /GENERAL_CONVERTER_PROGRESS.md
-/.middle-local/
+/.*-local/

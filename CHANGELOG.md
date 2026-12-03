@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Apply Effect (.fx)** adds editable shader materials or Geometry Nodes deformation to existing Blender meshes.
+- Paired accessories can drive model effects and shape keys. Material effects include per-pass parameters and lighting controls.
+- Accessory passes can share generated node groups in the same effect.
+- Improved MME shader and texture sampling compatibility.
+
 ## 0.7.3
 
 - Fixed edited pass materials losing their nodes on the later rebuild.

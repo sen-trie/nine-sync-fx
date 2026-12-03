@@ -1,6 +1,6 @@
 ﻿# Tests
 
-The add-on ships without test scripts and fixtures. The tests kept here cover the release runner and supported live Middle conversions.
+The add-on ships without test scripts and fixtures. The tests kept here cover the release runner and supported live FX conversions.
 
 Run the headless suite with Blender 5.3 or newer.
 
@@ -9,16 +9,15 @@ python tools/run_tests.py --blender <blender executable> [--fixtures DIR]
 python tools/check_release.py
 ```
 
-The runner reports missing external fixtures as skips. Use `--only` to run named checks. `tools/check_vendored.py` checks shared copies of vendored files against Core. `tools/build_middle_node_library.py` rebuilds the shipped Middle node helpers from Blender and preserves unrelated library groups.
+The runner reports missing external fixtures as skips. Use `--only` to run named checks. `tools/check_vendored.py` checks shared copies of vendored files against Core.
 
-## Live Middle checks
+## Live FX checks
 
 Run these scripts in Blender with `--factory-startup --offline-mode --python-exit-code 1`. Set `NINESYNC_FX` to this checkout and supply any asset paths printed by the script’s `--help` option after Blender’s `--` separator.
 
-- `t_middle_import_setup.py` covers paired controller imports, shape-key bindings, and unsupported scene-effect import handling.
-- `t_middle_converters.py`, `t_middle_pmx.py`, `t_middle_beamcharge.py`, `t_middle_instances.py`, `t_middle_vertex.py`, and `t_middle_undo.py` cover conversion and editing of existing meshes and materials.
-- `t_middle_companions.py` checks companion effect selection and controller bindings.
-- `t_middle_pass_graphs.py`, `t_middle_node_library.py`, and `t_wrapper_reuse.py` cover live accessory passes, shared node helpers, and reuse after edits.
+- `t_live_fx_converters.py`, `t_live_fx_undo.py`, and `t_live_fx_node_library.py` cover conversion, undo and redo, and shared node groups with bundled fixtures.
+- `t_live_fx_import_setup.py` covers paired controller imports, shape-key bindings, and rejection of unsupported scene effects.
+- `t_live_fx_pmx.py` checks toon conversion on a supplied PMX model, and `t_live_fx_pass_graphs.py` checks accessory pass rebuilds and bakes.
 
 ## Fixtures
 

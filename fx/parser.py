@@ -2,6 +2,7 @@ import re
 
 from .constants import (
     FX_BINARY_PRECEDENCE,
+    FX_INFER_ARRAY,
     FX_QUALIFIERS,
 )
 from .errors import FxError
@@ -27,6 +28,8 @@ class FxParser(FxStatementParser, FxExpressionParser):
         self.pos = 0
         self.program = program
         self.order = 0
+        self.function_prototypes = {}
+        self.state_blocks = {}
 
     def peek(self, offset=0):
         index = min(self.pos + offset, len(self.tokens) - 1)
@@ -70,6 +73,15 @@ class FxParser(FxStatementParser, FxExpressionParser):
                 self.parse_struct()
             elif self.text in ("technique", "technique9", "technique10", "technique11"):
                 self.parse_technique()
+            elif self.text == "stateblock":
+                self.advance()
+                name = self.ident()
+                self.expect("=")
+                self.expect("stateblock_state")
+                block = FxPass(name, {})
+                self.parse_pass_states(block)
+                self.expect(";")
+                self.state_blocks[name] = block
             elif self.text == "typedef":
                 self.advance()
                 quals = self.parse_qualifiers()
@@ -87,6 +99,7 @@ class FxParser(FxStatementParser, FxExpressionParser):
                     self.parse_declaration_or_function()
             else:
                 self.parse_declaration_or_function()
+        self.apply_prototype_defaults()
         return self.program
 
     def parse_qualifiers(self):
@@ -224,7 +237,7 @@ class FxParser(FxStatementParser, FxExpressionParser):
     def parse_global_declarator(self, quals, type_name, name):
         array = None
         if self.accept("["):
-            array = self.parse_expression() if self.text != "]" else None
+            array = self.parse_expression() if self.text != "]" else FX_INFER_ARRAY
             self.expect("]")
         semantic = None
         register = None
@@ -329,11 +342,27 @@ class FxParser(FxStatementParser, FxExpressionParser):
         while self.accept(":"):
             semantic = self.parse_semantic_after_colon()[0] or semantic
         if self.accept(";"):
+            if any(param.default is not None for param in params):
+                self.function_prototypes.setdefault(name, []).append(params)
             return
         body = self.parse_block()
         self.program.functions.setdefault(name, []).append(
             FxFunction(name, ret, semantic.upper() if semantic else None, params, body)
         )
+
+    def apply_prototype_defaults(self):
+        def signature(params):
+            return [(param.type, param.array) for param in params]
+
+        for name, prototypes in self.function_prototypes.items():
+            declarations = [(signature(params), params) for params in prototypes]
+            for function in self.program.functions.get(name, ()):
+                defined_signature = signature(function.params)
+                for declared_signature, params in declarations:
+                    if declared_signature == defined_signature:
+                        for defined, declared in zip(function.params, params):
+                            if defined.default is None:
+                                defined.default = declared.default
 
     def parse_technique(self):
         self.advance()
@@ -348,64 +377,88 @@ class FxParser(FxStatementParser, FxExpressionParser):
             pass_name = self.ident() if self.kind == "id" else ""
             pass_ann = self.parse_annotations()
             fx_pass = FxPass(pass_name, pass_ann)
-            self.expect("{")
-            while not self.accept("}"):
-                if self.accept(";"):
-                    continue
-                key = self.advance()[1]
-                if self.text == "(":
-                    self.expect("(")
-                    depth = 1
-                    inner = []
-                    while depth and self.kind != "eof":
-                        if self.text == "(":
-                            depth += 1
-                        elif self.text == ")":
-                            depth -= 1
-                            if depth == 0:
-                                self.advance()
-                                break
-                        inner.append(self.advance())
-                    self.accept(";")
-                    self.parse_set_shader(fx_pass, key, inner)
-                    continue
-                if self.accept("["):
-                    while not self.accept("]"):
-                        self.advance()
-                self.expect("=")
-                if self.text == "compile":
-                    value = self.parse_compile()
-                    self.expect(";")
-                else:
-                    value = []
-                    while self.kind != "eof" and self.text != ";":
-                        value.append(self.advance()[1])
-                    self.expect(";")
-                lower = key.lower()
-                if lower == "vertexshader":
-                    fx_pass.vs = value if isinstance(value, tuple) else None
-                elif lower == "pixelshader":
-                    fx_pass.ps = value if isinstance(value, tuple) else None
-                else:
-                    fx_pass.states[lower] = " ".join(value) if isinstance(value, list) else value
+            self.parse_pass_states(fx_pass)
             technique.passes.append(fx_pass)
         self.program.techniques.append(technique)
+
+    def parse_pass_states(self, fx_pass):
+        self.expect("{")
+        while not self.accept("}"):
+            if self.accept(";"):
+                continue
+            key = self.ident()
+            if self.accept("("):
+                depth = 1
+                inner = []
+                while depth and self.kind != "eof":
+                    if self.text == "(":
+                        depth += 1
+                    elif self.text == ")":
+                        depth -= 1
+                        if depth == 0:
+                            self.advance()
+                            break
+                    inner.append(self.advance())
+                self.accept(";")
+                self.parse_set_shader(fx_pass, key, inner)
+                continue
+            if self.accept("["):
+                while not self.accept("]"):
+                    self.advance()
+            self.expect("=")
+            lower = key.lower()
+            if lower == "stateblock":
+                self.apply_state_block(fx_pass)
+                self.expect(";")
+                continue
+            if self.text == "compile":
+                value = self.parse_compile()
+            else:
+                value = []
+                while self.kind != "eof" and self.text != ";":
+                    value.append(self.advance()[1])
+            self.expect(";")
+            if lower == "vertexshader":
+                fx_pass.vs_set = True
+                fx_pass.vs = value if isinstance(value, tuple) else None
+            elif lower == "pixelshader":
+                fx_pass.ps_set = True
+                fx_pass.ps = value if isinstance(value, tuple) else None
+            else:
+                fx_pass.states[lower] = " ".join(value) if isinstance(value, list) else value
+
+    def apply_state_block(self, fx_pass):
+        wrapped = self.accept("(")
+        name = self.ident()
+        if wrapped:
+            self.expect(")")
+        block = self.state_blocks.get(name)
+        if block is None:
+            raise FxError(f"Unknown state block {name!r} (token {self.pos})")
+        fx_pass.states.update(block.states)
+        if block.vs_set:
+            fx_pass.vs, fx_pass.vs_set = block.vs, True
+        if block.ps_set:
+            fx_pass.ps, fx_pass.ps_set = block.ps, True
 
     def parse_set_shader(self, fx_pass, key, inner):
         lower = key.lower()
         if lower not in ("setvertexshader", "setpixelshader"):
             return
+        stage = "vs" if lower == "setvertexshader" else "ps"
         text = " ".join(t[1] for t in inner)
+        if text.casefold() == "null":
+            setattr(fx_pass, stage + "_set", True)
+            setattr(fx_pass, stage, None)
+            return
         match = re.match(r"CompileShader\s*\(\s*(\w+)\s*,\s*(.*)\)\s*$", text)
         if not match:
             return
         sub = FxParser(fx_tokenize(match.group(2)), self.program)
         call = sub.parse_postfix(sub.parse_primary())
         value = ("compile", match.group(1), call)
-        if lower == "setvertexshader":
-            fx_pass.vs = value
-        else:
-            fx_pass.ps = value
+        setattr(fx_pass, stage + "_set", True)
+        setattr(fx_pass, stage, value)
 
 
 

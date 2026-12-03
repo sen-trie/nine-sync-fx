@@ -23,6 +23,8 @@ FX_TYPE_RE = re.compile(
 )
 
 
+FX_INFER_ARRAY = ("array_inferred",)
+
 FX_QUALIFIERS = {
     "static",
     "uniform",

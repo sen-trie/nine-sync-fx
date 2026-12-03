@@ -1,4 +1,4 @@
-from ..constants import FX_LOOP_LIMIT
+from ..constants import FX_INFER_ARRAY, FX_LOOP_LIMIT
 from ..errors import (
     FxError,
     FxUnsupported,
@@ -79,6 +79,9 @@ class FxStatements:
         t = fx_resolve_type(type_name, self.program)
         scope = self.frames[-1].scopes[-1]
         for name, array, init in declarators:
+            if array == FX_INFER_ARRAY:
+                scope[name] = self.infer_array(t, init)
+                continue
             vt = t
             if array is not None:
                 vt = fx_array_type(t, self.const_int(array))
@@ -132,11 +135,13 @@ class FxStatements:
         known_base = B.known(base)
         self.mask = c if known_base is not None else B.mul(base, c)
         try:
-            self.exec(then)
+            if not B.vectorized or B.any_true(self.mask):
+                self.exec(then)
             if other is not None:
                 inv = B.sub(1.0, c)
                 self.mask = inv if known_base is not None else B.mul(base, inv)
-                self.exec(other)
+                if not B.vectorized or B.any_true(self.mask):
+                    self.exec(other)
         finally:
             self.mask = saved
 

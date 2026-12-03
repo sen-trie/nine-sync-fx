@@ -41,7 +41,6 @@ from ..fx.params import (
     fx_structural_params,
 )
 from ..nodes.stage_bodies import mme_group_effect_frames
-from ..nodes.standard_groups import mme_save_core_library
 from ..nodes.user_frames import mme_clear_stash, mme_stash_pass, mme_unstash_pass
 from .build_pass import mme_build_pass
 from .bake_paths import mme_drop_pass_bake
@@ -87,26 +86,6 @@ from .visibility import (
 from .vs_eval import mme_self_tr_globals
 
 
-
-# Writes the user library once; a sync holds the writes back with library_batch and saves a single time when it ends, so ten new
-# effects cost one merge and rewrite of the library, not ten. The library keeps its lock, backup and atomic replace.
-def mme_save_library():
-    try:
-        count = mme_save_core_library()
-        log.info("%s updated: %d shared group(s)", MME_CORE_FILE, count)
-    except (OSError, RuntimeError) as error:
-        log.warning("%s could not be updated: %s", MME_CORE_FILE, error)
-
-
-def mme_library_batch_begin():
-    _mme_state["library_batch"] = False
-
-
-def mme_library_batch_end():
-    dirty = _mme_state.get("library_batch")
-    _mme_state["library_batch"] = None
-    if dirty:
-        mme_save_library()
 
 
 # Builds a whole effect on a root: syncs parameters and controls, samples keyed variants, then reconciles every
@@ -285,11 +264,6 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
         MME_CORE_FILE,
         stats["file"] - file_before,
     )
-    if stats["built"] > built_before and settings.mme_core_autosave:
-        if _mme_state.get("library_batch") is not None:
-            _mme_state["library_batch"] = True
-        else:
-            mme_save_library()
     covered = {d.subset for d in runtime.draws}
     uncovered = [s for s in range(len(runtime.materials)) if s not in covered]
     offscreen = sorted({d.target for d in runtime.draws if d.target})

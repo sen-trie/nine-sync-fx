@@ -5,7 +5,6 @@ FX2 = (FIX + "/Synth/synth.fx"); X2 = (FIX + "/Synth/synth.x")
 scene, col, root, cam = setup_scene()
 bpy.data.objects.remove(root)
 settings = scene.ninesync_fx
-settings.mme_core_autosave = False
 failures = []
 
 

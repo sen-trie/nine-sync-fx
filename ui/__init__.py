@@ -15,12 +15,10 @@ from .operators.effects import (
 from .operators.library import (
     NINESYNC_FX_OT_open_core_library,
     NINESYNC_FX_OT_rebuild_core_library,
-    NINESYNC_FX_OT_save_core_library,
 )
 from .panels.accessories import NINESYNC_FX_PT_accessories
 from .panels.accessory_effects import NINESYNC_FX_PT_effects
 from .panels.bake import NINESYNC_FX_PT_bake
-from .panels.library import NINESYNC_FX_PT_library
 from .panels.main import NINESYNC_FX_PT_main
 from .panels.selected import NINESYNC_FX_PT_selected
 from .panels.settings import NINESYNC_FX_PT_settings
@@ -44,7 +42,6 @@ CLASSES = (
     NINESYNC_FX_OT_bake_effects,
     NINESYNC_FX_OT_reset_params,
     NINESYNC_FX_OT_select_object,
-    NINESYNC_FX_OT_save_core_library,
     NINESYNC_FX_OT_rebuild_core_library,
     NINESYNC_FX_OT_open_core_library,
     NINESYNC_FX_OT_assign_control,
@@ -56,5 +53,4 @@ CLASSES = (
     NINESYNC_FX_PT_settings,
     NINESYNC_FX_PT_bake,
     NINESYNC_FX_PT_effects,
-    NINESYNC_FX_PT_library,
 )

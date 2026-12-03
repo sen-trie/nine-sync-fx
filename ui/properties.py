@@ -147,11 +147,6 @@ class NineSyncFXSettings(PropertyGroup):
         ],
         default="PASSES",
     )
-    mme_core_autosave: BoolProperty(
-        name="Grow Library Automatically",
-        description="After an effect import builds new shared node groups, add them to mme_core.blend so later imports append them instead of building them again",
-        default=True,
-    )
     mme_bake_target: EnumProperty(
         name="Bake To",
         items=[

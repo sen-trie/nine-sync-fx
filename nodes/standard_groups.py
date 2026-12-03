@@ -89,7 +89,7 @@ def mme_build_standard_groups(force=False):
 # groups go to a scratch file first and are merged with the library on disk, so saving from a file that lacks
 # some groups keeps them, and the result only replaces the library once it validates. Nothing here writes to
 # the add-on folder: without a writable user library, this raises.
-def mme_save_core_library(path=None):
+def mme_save_core_library(path=None, *, standard_only=False):
     mme_library_sync()
     reason = mme_library_fallback()
     if reason:
@@ -100,7 +100,8 @@ def mme_save_core_library(path=None):
     keep = {}
     for group in sorted(bpy.data.node_groups, key=lambda g: g.name):
         key = group.get(MME_KEY_PROP)
-        if key and group.library is None and mme_key_version(key) == MME_CORE_VERSION:
+        if (key and group.library is None and mme_key_version(key) == MME_CORE_VERSION
+                and (not standard_only or key.startswith(("core:", "in:")))):
             keep.setdefault(key, group)
     folder = os.path.dirname(target)
     if folder:

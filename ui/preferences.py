@@ -2,7 +2,11 @@ import bpy
 from bpy.props import IntProperty, StringProperty
 from bpy.types import AddonPreferences
 
-from ..common.constants import ADDON_PACKAGE, MME_BAKE_STORE_LIMIT, MME_CACHE_LIMIT
+from ..common.constants import ADDON_PACKAGE, MME_BAKE_STORE_LIMIT, MME_CACHE_LIMIT, MME_KEY_PROP
+from ..common.scene_utils import short_text
+from ..nodes.core_library import mme_core_names
+from ..nodes.library_store import mme_core_path, mme_library_fallback
+from .helpers import draw_wrapped
 
 
 # Both the standalone and the bundled add-on read the same two settings, so pointing them at one folder makes them share
@@ -36,4 +40,26 @@ class NineSyncFXPreferences(AddonPreferences):
         self.layout.prop(self, "cache_dir")
         self.layout.prop(self, "cache_limit_mb")
         self.layout.prop(self, "bake_limit_mb")
+        draw_node_library(self.layout)
+
+
+def draw_node_library(layout):
+    box = layout.box()
+    box.label(text="Node Library")
+    box.label(text=short_text(mme_core_path(), 85))
+    names = mme_core_names()
+    local = [group for group in bpy.data.node_groups if group.get(MME_KEY_PROP)]
+    missing = sum(group.name not in names for group in local)
+    box.label(text=f"{len(names)} shared groups in the library")
+    box.label(text=f"{len(local)} shared groups in this file ({missing} not in the library)")
+    reason = mme_library_fallback()
+    if reason:
+        warning = box.box()
+        warning.alert = True
+        draw_wrapped(warning, f"Using the bundled library until Blender restarts: {reason}")
+    row = box.row(align=True)
+    row.operator("ninesync_fx.open_core_library", icon="FILE_FOLDER")
+    rebuild = row.row(align=True)
+    rebuild.enabled = not reason
+    rebuild.operator("ninesync_fx.rebuild_core_library", text="Rebuild Standard", icon="FILE_REFRESH")
 

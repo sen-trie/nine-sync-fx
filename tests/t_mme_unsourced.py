@@ -38,5 +38,6 @@ with tempfile.TemporaryDirectory() as tmp:
     shader.write_text("texture state : RENDERCOLORTARGET;\n" + source)
     root, unsourced = imported(folder)
     assert unsourced == ["Object.Surface: state"], unsourced
-    assert json.loads(root[mb.MME_UNSUPPORTED_PROP]) == ["Object.Step"], root[mb.MME_UNSUPPORTED_PROP]
+    skipped = json.loads(root[mb.MME_UNSUPPORTED_PROP])
+    assert skipped == ["Object.Step (full-screen draw)"], skipped
 print("unsourced: plain triangle clean, buffer-fed surface reported")

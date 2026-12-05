@@ -12,6 +12,7 @@ from ..program import FxStruct
 from ..text import fx_target_label
 from ..types import (
     FxValue,
+    fx_array_type,
     fx_count,
     fx_is_array,
     fx_is_numeric,
@@ -113,6 +114,10 @@ class FxExpressions:
         dims, ca, cb = self.broadcast(a, b)
         fa, fb = a.t[0], b.t[0]
         base = "f" if "f" in (fa, fb) else "i"
+        if base == "f" and dims == (3,) and getattr(B, "vector_arithmetic", False):
+            result = B.arithmetic3(op, ca, cb)
+            if result is not None:
+                return FxValue((base, dims), result)
         if op in ("+", "-", "*", "/", "%"):
             if op == "+":
                 comps = [B.add(x, y) for x, y in zip(ca, cb)]
@@ -168,6 +173,26 @@ class FxExpressions:
     def eval_cast(self, node):
         t = fx_resolve_type(node[1], self.program)
         value = self.eval(node[2])
+        if len(node) == 4:
+            size = self.const_int(node[3])
+            if size <= 0:
+                raise FxUnsupported("An array cast needs a positive destination length.")
+            is_array = fx_is_array(value.t)
+            source_type = value.t[1] if is_array else value.t
+            if fx_is_numeric(t) and fx_is_numeric(source_type):
+                width = fx_count(t[1])
+                required = size * width
+                components = [component for item in value.c for component in item.c] if is_array else value.c
+                if not is_array and len(components) == 1:
+                    components = components * required
+                if len(components) < required:
+                    raise FxUnsupported(f"Array cast requires {required} components, got {len(components)}.")
+                # Explicit numeric array casts repack lanes in order, even
+                # when the source and destination have the same element count.
+                return self.pack_numeric_array(t, size, components, source_type[0])
+            if not fx_is_array(value.t) or len(value.c) != size:
+                raise FxUnsupported("Array cast requires a source array of the declared size")
+            t = fx_array_type(t, size)
         return self.convert(value, t)
 
     def eval_ctor(self, node):
@@ -251,9 +276,12 @@ class FxExpressions:
             return self.dynamic_pick(elems, index.c[0])
         raise FxError("cannot index")
 
-    # Indexing with a non-constant index builds a chain of selects over all elements.
+    # Prefer a native vector switch where available. Other shapes use scalar selects.
     def dynamic_pick(self, items, index):
         B = self.B
+        pick_vector = getattr(B, "pick_vector", None)
+        if pick_vector is not None and len(items) >= 4 and all(item.t == ("f", (3,)) for item in items):
+            return FxValue(items[0].t, pick_vector([item.c for item in items], index))
         result = items[0]
         for k in range(1, len(items)):
             hit = B.cmp("==", B.unary("trunc", index), B.const(float(k)))
@@ -272,6 +300,9 @@ class FxExpressions:
             elif kind == "index":
                 path.append(("i", node[2]))
                 node = node[1]
+            elif kind == "cast":
+                path.append(("cast", node[1]))
+                node = node[2]
             else:
                 raise FxError("expression is not assignable")
 
@@ -312,6 +343,22 @@ class FxExpressions:
             for j, i in enumerate(indices):
                 comps[i] = sub.c[j]
             return FxValue(current.t, comps)
+        if kind == "cast":
+            cast_type = fx_resolve_type(arg, self.program)
+            if fx_is_numeric(current.t) and fx_is_numeric(cast_type):
+                base, dims = current.t
+                cast_base, cast_dims = cast_type
+                if base == cast_base and len(dims) == len(cast_dims) == 2:
+                    rows, columns = cast_dims
+                    if rows <= dims[0] and columns <= dims[1]:
+                        sub = self.write(self.convert(current, cast_type), path[1:], value, mask)
+                        comps = list(current.c)
+                        for row in range(rows):
+                            start = row * dims[1]
+                            cast_start = row * columns
+                            comps[start:start + columns] = sub.c[cast_start:cast_start + columns]
+                        return FxValue(current.t, comps)
+            raise FxError("expression is not assignable")
         index = self.eval(arg)
         known = B.known(index.c[0])
         if fx_is_array(current.t):

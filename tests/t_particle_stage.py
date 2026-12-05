@@ -1,5 +1,6 @@
 import os, sys, tempfile; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
+from ninesync_fx.nodes.stage_frames import mme_group_stage_frames
 FX2 = (FIX + "/Synth/synth.fx"); X2 = (FIX + "/Synth/synth.x")
 scene, col, root, cam = setup_scene()
 bpy.data.objects.remove(root)
@@ -58,9 +59,211 @@ def frame_nodes(obj):
 def stage_count():
     return len([g for g in bpy.data.node_groups if g.get(mb.MME_STAGE_PROP)])
 
+def check_vector_round_trip():
+    tree = bpy.data.node_groups.new("Vector output fixture", "GeometryNodeTree")
+    backend = mb.MmeGeoBackend(tree)
+    vector = backend.new_input("Vector", "NodeSocketVector", "vector")
+    scalar = backend.new_input("Scalar", "NodeSocketFloat", "scalar")
+    lanes = [backend.new_input(axis, "NodeSocketFloat", axis) for axis in ("X", "Y", "Z")]
+    integer = backend.new_input("Int", "NodeSocketInt", "integer")
+    packed = backend.vector_of(lanes)
+    mixed = backend.vector_of([lanes[0], integer, lanes[2]])
+    unpacked = backend.split_vector(packed)
+    narrowed = backend.vector_of([lanes[0], integer, scalar])
+    mixed_y, mixed_z = backend.split_vector(mixed)[1:]
+    narrowed_z = backend.split_vector(narrowed)[2]
+    with_literal = backend.vector_of([lanes[0], -2.5, scalar])
+    live_x, literal_y, _ = backend.split_vector(with_literal)
+    math_result = backend.math("SUBTRACT", live_x, literal_y)
+    interface_literal = backend.split_vector(backend.vector_of([scalar, 5.5, lanes[2]]))[1]
+    backend.finish([
+        ("Vector", backend.split_vector(vector), "NodeSocketVector"),
+        ("Replicated", backend.split_vector(scalar), "NodeSocketVector"),
+        ("Unpacked", unpacked[2], "NodeSocketFloat"),
+        ("Mixed", mixed_z, "NodeSocketFloat"),
+        ("Converted", mixed_y, "NodeSocketFloat"),
+        ("Narrowed", narrowed_z, "NodeSocketFloat"),
+        ("Math", math_result, "NodeSocketFloat"),
+        ("Interface literal", interface_literal, "NodeSocketFloat"),
+    ])
+    output = next(node for node in tree.nodes if node.type == "GROUP_OUTPUT")
+    check(output.inputs["Vector"].links[0].from_node.type == "GROUP_INPUT"
+          and output.inputs["Replicated"].links[0].from_node.type == "COMBXYZ",
+          "vector outputs bypass typed XYZ round trips and keep scalar coercion")
+    check(output.inputs["Unpacked"].links[0].from_socket.name == "Z"
+          and output.inputs["Unpacked"].links[0].from_node.type == "GROUP_INPUT"
+          and output.inputs["Mixed"].links[0].from_node.type == "SEPXYZ"
+          and output.inputs["Converted"].links[0].from_node.type == "SEPXYZ"
+          and output.inputs["Narrowed"].links[0].from_socket.name == "scalar",
+          "scalar outputs bypass float lanes and preserve live mixed input conversions")
+    math_node = output.inputs["Math"].links[0].from_node
+    check(math_node.inputs[0].links[0].from_socket.name == "X"
+          and not math_node.inputs[1].is_linked and math_node.inputs[1].default_value == -2.5
+          and output.inputs["Interface literal"].links[0].from_node.type == "SEPXYZ",
+          "literal lanes use identical float math defaults and preserve the group interface")
+    bpy.data.node_groups.remove(tree)
+
+
+check_vector_round_trip()
+
+
+def check_vector_arithmetic():
+    tree = bpy.data.node_groups.new("Vector arithmetic fixture", "GeometryNodeTree")
+    backend = mb.MmeGeoBackend(tree)
+    vector = backend.new_input("Vector", "NodeSocketVector")
+    a = backend.new_input("A")
+    b = backend.new_input("B")
+    integer = backend.new_input("Integer", "NodeSocketInt")
+    lanes = backend.split_vector(vector)
+    mixed = [backend.math("SUBTRACT", x, y) for x, y in zip((a, 2.0, b), lanes)]
+    converted = [backend.math("ADD", x, y) for x, y in zip(lanes, (a, integer, b))]
+    backend.finish([
+        ("Mixed", mixed, "NodeSocketVector"),
+        ("Converted", converted, "NodeSocketVector"),
+    ])
+    output = next(node for node in tree.nodes if node.type == "GROUP_OUTPUT")
+    packed = output.inputs["Mixed"].links[0].from_node
+    check(packed.bl_idname == "ShaderNodeVectorMath" and packed.operation == "SUBTRACT"
+          and packed.inputs[0].links[0].from_node.type == "COMBXYZ"
+          and packed.inputs[0].links[0].from_node.inputs[1].default_value == 2.0
+          and packed.inputs[1].links[0].from_socket.name == "Vector",
+          "lane arithmetic packs mixed float operands and preserves subtraction order")
+    check(output.inputs["Converted"].links[0].from_node.type == "COMBXYZ",
+          "lane arithmetic preserves implicit integer conversions")
+    bpy.data.node_groups.remove(tree)
+
+
+check_vector_arithmetic()
 split_root = build("synth_split", True)
 plain_root = build("synth_plain", False)
 check(any(g.name.startswith("MME VS Particles") for g in bpy.data.node_groups), "the looped pass got a per-particle shader group")
+sample_calls = [
+    node for tree in bpy.data.node_groups if tree.name.startswith("MME Pass ")
+    for node in tree.nodes if node.type == "GROUP" and node.node_tree
+    and node.node_tree.get(mb.MME_KEY_PROP, "").startswith("core:named_sample:")
+]
+check(bool(sample_calls) and all(
+    node.inputs["Name"].default_value and node.inputs["Geometry"].is_linked and node.inputs["Index"].is_linked
+    for node in sample_calls
+), "the per-particle reads expose the named attribute, geometry, and index")
+for data_type, socket_type in mb.MME_SAMPLE_SOCKET_TYPES.items():
+    point = mb.mme_named_sample_group(data_type, "POINT", False)
+    face = mb.mme_named_sample_group(data_type, "FACE", True)
+    sample = next(n for n in face.nodes if n.bl_idname == "GeometryNodeSampleIndex")
+    check(
+        point == mb.mme_named_sample_group(data_type, "POINT", False) and face != point
+        and sample.data_type == data_type and sample.domain == "FACE" and sample.clamp
+        and sample.outputs["Value"].bl_idname == socket_type,
+        "named sample reuses the exact configuration for " + data_type,
+    )
+loop_program = mb.fx_parse_source("""
+    int index;
+    float opacity : TIME;
+    float repeatCount : TIME;
+    texture Noise;
+    sampler2D NoiseSampler = sampler_state { Texture = <Noise>; };
+    struct Detail { float3 direction; };
+    struct Result { Detail detail; float strength; };
+    struct ArrayResult { float values[2]; };
+    float ReadIndex() { return index * 2.0; }
+    float NestedRead() { return ReadIndex() + 1.0; }
+    float WriteIndex() { index++; return index; }
+    float ShadowedRead() { if (index > 1) { int index = 8; return index; } return index; }
+    float ConditionalDeclaration() { if (index > 1) int index = 8; return index; }
+    Result BuildResult() {
+        Result output;
+        output.detail.direction = float3(1, 2, 3) * opacity;
+        output.strength = ReadIndex() + opacity;
+        return output;
+    }
+    ArrayResult BuildArray() { ArrayResult output; output.values[0] = opacity; return output; }
+    float4 SampleNoise(float2 uv) { return tex2D(NoiseSampler, uv); }
+    float4 ForwardNoise(float2 uv) { return SampleNoise(uv); }
+    float SumOpacity() {
+        float total = 0;
+        for (int i = 0; i < repeatCount; i++) total += opacity;
+        return total;
+    }
+    technique T < string Script = "LoopByCount=4; LoopGetIndex=index; Pass=P0; LoopEnd=;"; >
+    { pass P0 {} }
+""", FIX, ())
+test_tree = bpy.data.node_groups.new("Loop capture regression", "GeometryNodeTree")
+try:
+    backend = mb.MmeGeoBackend(test_tree)
+    executor = mb.FxExec(loop_program, backend, mb.MmeGroupEnv(loop_program))
+    nested, = loop_program.functions["NestedRead"]
+    check(backend.call_group(executor, nested, []) is None, "a loop helper needs a live loop binding")
+    loop_socket = backend.new_input("Index", "NodeSocketInt")
+    executor.overrides["index"] = mb.FxValue(("i", ()), [loop_socket])
+    result = backend.call_group(executor, nested, [])
+    check(result is not None and result.c[0].socket.node.inputs["LoopGetIndex index"].is_linked,
+          "a nested helper passes the live counter through an explicit input")
+    opacity_socket = backend.new_input("Opacity")
+    executor.overrides["opacity"] = mb.FxValue(("f", ()), [opacity_socket])
+    build_result, = loop_program.functions["BuildResult"]
+    result = backend.call_group(executor, build_result, [])
+    if result is not None:
+        node = result.c["strength"].c[0].socket.node
+        check(node.inputs["Global opacity"].is_linked and node.inputs["LoopGetIndex index"].is_linked,
+              "a struct helper receives both the runtime global and the nested loop capture")
+        check("return.detail.direction" in node.outputs and len(result.c["detail"].c["direction"].c) == 3,
+              "nested numeric struct fields keep their names and types on the helper return")
+    else:
+        check(False, "the struct helper is shared")
+    shadowed, = loop_program.functions["ShadowedRead"]
+    result = backend.call_group(executor, shadowed, [])
+    check(result is not None and result.c[0].socket.node.inputs["LoopGetIndex index"].is_linked,
+          "block-local shadowing keeps the outer loop read linked")
+    forward_noise, = loop_program.functions["ForwardNoise"]
+    result = backend.call_group(executor, forward_noise, [mb.FxValue(("f", (2,)), [opacity_socket, 0.0])])
+    if result is not None:
+        parent = result.c[0].socket.node.node_tree
+        sampler = next(node for node in parent.nodes if node.bl_idname == "GeometryNodeGroup")
+        check(sampler.inputs["tex:Noise"].is_linked and
+              sampler.inputs["tex:Noise"].links[0].from_socket.name == "tex:Noise",
+              "the outer helper forwards its image socket into the nested sampler")
+    else:
+        check(False, "the texture forwarding helper is shared")
+    executor.overrides["repeatCount"] = mb.FxValue(("f", ()), [2.0])
+    sum_opacity, = loop_program.functions["SumOpacity"]
+    check(backend.call_group(executor, sum_opacity, []) is None and
+          backend.known(executor.run_function(sum_opacity, [])[0].c[0]) is None,
+          "a constant loop bound remains available when the helper needs to run inline")
+    for name in ("WriteIndex", "ConditionalDeclaration", "BuildArray"):
+        function, = loop_program.functions[name]
+        check(backend.call_group(executor, function, []) is None, name + " remains inline")
+finally:
+    bpy.data.node_groups.remove(test_tree)
+for count, crossing in ((5, None), (5, 2), (10, 5)):
+    tree = bpy.data.node_groups.new("Statement dependency regression", "GeometryNodeTree")
+    tree.interface.new_socket("Result", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    output = tree.nodes.new("NodeGroupOutput")
+    frame = tree.nodes.new("NodeFrame")
+    chain = [tree.nodes.new("ShaderNodeMath") for _ in range(count)]
+    for node in chain:
+        node.operation = "ADD"
+        node.parent = frame
+    if crossing is not None:
+        barrier = tree.nodes.new("ShaderNodeMapRange")
+        chain.insert(crossing, barrier)
+    for left, right in zip(chain, [*chain[1:], output]):
+        tree.links.new(left.outputs[0], right.inputs[0])
+    grouped = mme_group_stage_frames(tree)
+    calls = [node for node in tree.nodes if node.type == "GROUP"]
+    if crossing == 2:
+        check(grouped == 0 and len(tree.links) == len(chain), "sparse regions around an external dependency stay inline")
+    elif crossing is None:
+        check(grouped == 1 and len(calls) == 1 and len(tree.nodes) == 2 and len(calls[0].node_tree.links) == 5,
+              "a closed statement replaces five caller nodes with one connected group")
+    else:
+        before = barrier.inputs[0].links[0].from_node
+        after = output.inputs[0].links[0].from_node
+        check(grouped == 2 and before in calls and after in calls and before != after
+              and after.inputs[0].links[0].from_node == barrier,
+              "dense regions on either side of an external dependency become separate groups")
+    for body in [call.node_tree for call in calls]:
+        bpy.data.node_groups.remove(body)
+    bpy.data.node_groups.remove(tree)
 for f in (5, 17, 33):
     scene.frame_set(f)
     for name, a in passes(split_root).items():
@@ -124,3 +327,4 @@ reopened, _ = evaluate(obj)
 check(reopened.shape == edited.shape and np.allclose(reopened, edited, atol=1e-6), "edits survive save, reopen and a forced rebuild")
 check(stage_count() == count, "no duplicate stage groups after reopening (%d)" % stage_count())
 print("FAILED:", "none" if not failed else failed)
+assert not failed, failed

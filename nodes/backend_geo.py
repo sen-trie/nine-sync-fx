@@ -13,6 +13,26 @@ class MmeGeoBackend(MmeTreeBackend):
     group_idname = "GeometryNodeGroup"
     image_inputs = True
 
+    def pick_vector(self, items, index):
+        key = ("index_vector", self.key(index), tuple(tuple(self.key(c) for c in item) for item in items))
+        found = self.cache.get(key)
+        if found is not None:
+            return list(found)
+        # The interpreter truncates towards zero and returns item zero for an
+        # unmatched index. Bound the float first, before Blender converts to int.
+        index = self.unary("trunc", index)
+        index = self.select(self.cmp("<", index, float(len(items))), self.max(index, 0.0), 0.0)
+        node = self.new("GeometryNodeIndexSwitch")
+        node.data_type = "VECTOR"
+        self.feed(node.inputs["Index"], index)
+        for _ in range(len(items) - len(node.index_switch_items)):
+            node.index_switch_items.new()
+        for socket, item in zip(list(node.inputs)[1:], items):
+            self.feed_value(socket, self.vector_of(item))
+        result = self.split_vector(MmeSock(node.outputs[0]))
+        self.cache[key] = result
+        return list(result)
+
     def image_slot(self, slot, interpolation, extension, u, v):
         key = ("imgslot", slot, interpolation, extension, self.key(u), self.key(v))
         found = self.cache.get(key)

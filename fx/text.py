@@ -81,7 +81,10 @@ def fx_expr_text(node):
     if kind == "tern":
         return "%s ? %s : %s" % (fx_expr_text(node[1]), fx_expr_text(node[2]), fx_expr_text(node[3]))
     if kind == "cast":
-        return "(%s)%s" % (node[1] if isinstance(node[1], str) else "type", fx_expr_text(node[2]))
+        name = node[1] if isinstance(node[1], str) else "type"
+        if len(node) == 4:
+            name += "[%s]" % fx_expr_text(node[3])
+        return "(%s)%s" % (name, fx_expr_text(node[2]))
     if kind in ("ctor", "call"):
         name = node[1] if isinstance(node[1], str) else "type"
         return "%s(%s)" % (name, ", ".join(fx_expr_text(a) for a in node[2]))

@@ -106,7 +106,7 @@ class NINESYNC_FX_OT_open_core_library(Operator):
     def execute(self, context):
         path = mme_open_target()
         if path is None and not self.use_bundled:
-            self.report({"ERROR"}, rpt_("%s not found at %s. Tick the bundled copy, or import an effect to create it") % (MME_CORE_FILE, mme_user_path() or mme_core_path()))
+            self.report({"ERROR"}, rpt_("%s not found at %s. Enable the bundled copy to open it.") % (MME_CORE_FILE, mme_user_path() or mme_core_path()))
             return {"CANCELLED"}
         if self.mode == "REPLACE" and bpy.data.is_dirty and not self.discard_changes:
             self.report({"ERROR"}, "This file has unsaved changes. Save it first, or open the library in a second Blender")
@@ -126,22 +126,6 @@ class NINESYNC_FX_OT_open_core_library(Operator):
         return {"FINISHED"}
 
 
-class NINESYNC_FX_OT_save_core_library(Operator):
-    bl_idname = "ninesync_fx.save_core_library"
-    bl_label = "Save Shared Groups to Library"
-    bl_description = "Write every shared effect node group in this file into your mme_core.blend library, so later imports append them instead of building them"
-
-    def execute(self, context):
-        try:
-            count = mme_save_core_library()
-        except (OSError, RuntimeError) as error:
-            self.report({"ERROR"}, rpt_("Could not write %s: %s") % (MME_CORE_FILE, error))
-            return {"CANCELLED"}
-        self.report({"INFO"}, rpt_("%s now holds %d shared group(s)") % (MME_CORE_FILE, count))
-        redraw_all()
-        return {"FINISHED"}
-
-
 class NINESYNC_FX_OT_rebuild_core_library(Operator):
     bl_idname = "ninesync_fx.rebuild_core_library"
     bl_label = "Rebuild Standard Groups"
@@ -150,7 +134,7 @@ class NINESYNC_FX_OT_rebuild_core_library(Operator):
     def execute(self, context):
         try:
             built = mme_build_standard_groups(force=True)
-            count = mme_save_core_library()
+            count = mme_save_core_library(standard_only=True)
         except (OSError, RuntimeError, FxError) as error:
             self.report({"ERROR"}, rpt_("Could not rebuild the standard groups: %s") % error)
             return {"CANCELLED"}

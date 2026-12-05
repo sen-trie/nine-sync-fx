@@ -1,4 +1,5 @@
 import os, sys, tempfile; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from types import SimpleNamespace
 from harness_fx import *
 FX2 = (FIX + "/Synth/synth.fx"); X2 = (FIX + "/Synth/synth.x")
 scene, col, root, cam = setup_scene()
@@ -33,12 +34,72 @@ def rebuild():
     bpy.ops.ninesync_fx.refresh_effects(root_name=r.name, force=True)
     return next(c for c in passes(r) if c.name.split(".")[0] == name)
 
+
+def make_stage(tree_type, name, constant):
+    tree = bpy.data.node_groups.new(name, tree_type)
+    # Give equivalent stages different socket identifiers, as after a regeneration.
+    if name != "First":
+        placeholder = tree.interface.new_socket("Temporary", in_out="INPUT", socket_type="NodeSocketFloat")
+        tree.interface.remove(placeholder)
+    tree.interface.new_socket("Input", in_out="INPUT", socket_type="NodeSocketFloat")
+    tree.interface.new_socket("Value", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    source = tree.nodes.new("NodeGroupInput").outputs["Input"]
+    for _ in range(5):
+        node = tree.nodes.new("ShaderNodeMath")
+        node.operation = "ADD"
+        node.inputs[1].default_value = constant
+        tree.links.new(source, node.inputs[0])
+        source = node.outputs[0]
+    tree.links.new(source, tree.nodes.new("NodeGroupOutput").inputs["Value"])
+    return tree
+
+
+for tree_type in ("ShaderNodeTree", "GeometryNodeTree"):
+    compiler = SimpleNamespace(stage_bodies={})
+    first, second, other = [make_stage(tree_type, name, constant) for name, constant in
+                            (("First", 2), ("Second", 2), ("Specialized", 3))]
+    ids = [tuple(s.identifier for s in tree.interface.items_tree) for tree in (first, second)]
+    check(ids[0] != ids[1], tree_type + " test stages have different socket identifiers")
+    for tree in (first, second, other):
+        mb.mme_share_stage(compiler, tree)
+    body, = mb.mme_stage_bodies(first)
+    check(mb.mme_stage_bodies(second) == {body} and not mb.mme_stage_bodies(other),
+          tree_type + " shares equivalent bodies and keeps different constants specialized")
+    check(ids == [tuple(s.identifier for s in tree.interface.items_tree) for tree in (first, second)],
+          tree_type + " keeps both stage interfaces")
+    extra = first.nodes.new("ShaderNodeMath")
+    output = next(node for node in second.nodes if node.type == "GROUP_OUTPUT")
+    result = output.inputs["Value"].links[0].from_node
+    check(second.nodes.get(extra.name) is None and result.node_tree == body,
+          tree_type + " keeps edits local to one wrapper")
+    body_name = body.name
+    mb.mme_reset_group(first)
+    check(bpy.data.node_groups.get(body_name) == body, tree_type + " keeps the body used by a second wrapper")
+    mb.mme_reset_group(second)
+    check(bpy.data.node_groups.get(body_name) is None, tree_type + " frees the body after the last wrapper releases it")
+    for tree in (first, second, other):
+        bpy.data.node_groups.remove(tree)
+
+
 r = bpy.data.objects.new("root_synth", None); r["mmd_bridge_accessory"] = "synth"; col.objects.link(r)
 mb.mme_build_effect(scene, col, settings, A2, r, X2, FX2, 1.0, controls)
 key_tr(r, [(0, 1.0), (40, 0.0)])
 obj = next(c for c in passes(r) if outer_tree(c) is not None)
 name = obj.name.split(".")[0]
 tree = outer_tree(obj)
+duplicate = obj.copy()
+duplicate_tree = tree.copy()
+next(modifier for modifier in duplicate.modifiers if modifier.type == "NODES").node_group = duplicate_tree
+duplicate[mb.MME_PASS_KEY_PROP] = obj[mb.MME_PASS_KEY_PROP] + "-duplicate"
+mb.mme_stash_pass(obj)
+mb.mme_stash_pass(duplicate)
+owner = tree[mb.MME_OWNER_PROP]
+check(mb.mme_take_stash(owner, obj[mb.MME_PASS_KEY_PROP]) == tree,
+      "the first pass keeps its wrapper when another draw has the same owner label")
+check(mb.mme_take_stash(owner, duplicate[mb.MME_PASS_KEY_PROP]) == duplicate_tree,
+      "the second draw recovers its own wrapper by pass key")
+bpy.data.objects.remove(duplicate)
+bpy.data.node_groups.remove(duplicate_tree)
 print("pass", obj.name, "sprites", "NineSync Frame instances" in tree.nodes)
 check(all(("NineSync Stage " + k) in tree.nodes for k in ("source", "final")), "the source and final frames hold a stage group node")
 stage = tree.nodes["NineSync Stage final"].node_tree

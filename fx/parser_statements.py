@@ -1,5 +1,5 @@
-from .constants import FX_QUALIFIERS
-from .errors import FxError
+from .constants import FX_INFER_ARRAY, FX_QUALIFIERS
+from .errors import FxError, FxUnknownLocalType
 
 
 # Statement half of the parser: blocks, control flow, local declarations and expression statements.
@@ -20,9 +20,13 @@ class FxStatementParser:
         while self.peek(offset)[0] == "id" and self.peek(offset)[1] in FX_QUALIFIERS:
             offset += 1
         kind, text = self.peek(offset)
-        if kind != "id" or not self.program.is_type(text):
+        if kind != "id":
             return False
         nxt = self.peek(offset + 1)
+        if text != "unsigned" and not self.program.is_type(text):
+            if nxt[0] == "id":
+                raise FxUnknownLocalType(text, self.pos + offset)
+            return False
         if nxt[1] == "<" and text.lower() in ("vector", "matrix"):
             return True
         return nxt[0] == "id"
@@ -108,7 +112,7 @@ class FxStatementParser:
             name = self.ident()
             array = None
             if self.accept("["):
-                array = self.parse_expression() if self.text != "]" else None
+                array = self.parse_expression() if self.text != "]" else FX_INFER_ARRAY
                 self.expect("]")
             if self.accept(":"):
                 self.parse_semantic_after_colon()

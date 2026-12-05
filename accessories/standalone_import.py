@@ -94,6 +94,7 @@ def import_plain_accessory(context, path, unit):
                 owner.objects.unlink(child)
             collection.objects.link(child)
     root = bpy.data.objects.new(ACCESSORY_PREFIX + short_name(name), None)
+    root["ninesync_mme_name"] = name
     root.empty_display_type = "PLAIN_AXES"
     collection.objects.link(root)
     root.location = context.scene.cursor.location
@@ -107,7 +108,7 @@ def import_plain_accessory(context, path, unit):
 # File > Import path. With an effect it creates a standalone entry and goes through the normal accessory
 # import, then updates the effect once so it is visible straight away;
 # without one it is a plain import.
-def import_standalone_accessory(context, path, unit, use_effect=True, effect_path=""):
+def import_standalone_accessory(context, path, unit, use_effect=True, effect_path="", *, bindings=None):
     scene = context.scene
     settings = scene.ninesync_fx
     name = os.path.basename(path)
@@ -134,6 +135,14 @@ def import_standalone_accessory(context, path, unit, use_effect=True, effect_pat
     root = find_accessory_root(collection, key)
     if root is not None:
         root.location = scene.cursor.location
+        if bindings:
+            from ..common.controls import mme_control_source, mme_load_controls_raw
+            from ..runtime.controls_resolve import mme_manual_set
+
+            for control, desc in mme_load_controls_raw(root).items():
+                target = bindings.get(mme_control_source(desc))
+                if target is not None:
+                    mme_manual_set(root, control, target)
         mme_update_scene(scene, context.evaluated_depsgraph_get(), force=True)
     log.info("imported accessory '%s' with effect %s in %.1fs", name, os.path.basename(fx_path), time.time() - started)
     return root

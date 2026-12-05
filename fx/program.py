@@ -52,7 +52,7 @@ class FxGlobal:
 
 
 class FxPass:
-    __slots__ = ("name", "ann", "states", "vs", "ps")
+    __slots__ = ("name", "ann", "states", "vs", "ps", "vs_set", "ps_set")
 
     def __init__(self, name, ann):
         self.name = name
@@ -60,6 +60,8 @@ class FxPass:
         self.states = {}
         self.vs = None
         self.ps = None
+        self.vs_set = False
+        self.ps_set = False
 
 
 class FxTechnique:

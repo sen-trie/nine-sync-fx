@@ -29,6 +29,23 @@ class MmePsBackend(MmeTreeBackend):
         super().__init__(tree)
         self.kinds = {}
 
+    def arithmetic3(self, op, a, b):
+        operation = {"+": "ADD", "-": "SUBTRACT", "*": "MULTIPLY"}.get(op)
+        if operation is None or all(self.known(value) is not None for value in (*a, *b)):
+            return None
+        left_uniform = all(self.key(value) == self.key(a[0]) for value in a[1:])
+        right_uniform = all(self.key(value) == self.key(b[0]) for value in b[1:])
+        if left_uniform and right_uniform:
+            return None
+        if op == "*" and (left_uniform or right_uniform):
+            vector, scalar = (b, a[0]) if left_uniform else (a, b[0])
+            if self.known(scalar) in (0.0, 1.0):
+                return None
+            return self.split_vector(self.vm("SCALE", "Scale vector", self.vector_of(vector), scale=scalar))
+        if left_uniform or right_uniform:
+            return None
+        return self.split_vector(self.vm(operation, "Vector " + op, self.vector_of(a), self.vector_of(b)))
+
     # Image Texture sample with v flipped (HLSL texture space starts at the top, Blender's at the bottom);
     # results are cached per image and coordinate.
     def image_sample(self, image, interpolation, extension, u, v):
@@ -36,21 +53,25 @@ class MmePsBackend(MmeTreeBackend):
         found = self.cache.get(key)
         if found is not None:
             return found
-        flipped = self.sub(1.0, v)
-        combine = self.new("ShaderNodeCombineXYZ")
-        self.feed(combine.inputs[0], u)
-        self.feed(combine.inputs[1], flipped)
-        combine.inputs[2].default_value = 0.0
+        coordinates = self.vector_of((u, self.sub(1.0, v), 0.0))
+        color, alpha = self.image_sample_vector(image, interpolation, extension, coordinates)
+        separate = self.new(self.separate_color)
+        self.feed(separate.inputs[0], color)
+        result = [MmeSock(separate.outputs[k]) for k in range(3)] + [alpha]
+        self.cache[key] = result
+        self.keep.extend(result)
+        return result
+
+    def image_sample_vector(self, image, interpolation, extension, coordinates):
+        """Read native Blender UV coordinates and keep the color packed."""
+        if not isinstance(coordinates, MmeSock):
+            # An unlinked Image Texture vector uses the mesh UV layer even
+            # when the socket's default contains explicit coordinates.
+            coordinates = self.vector_of(coordinates, force=True)
         texture = self.new("ShaderNodeTexImage")
         texture.image = image
         texture.interpolation = interpolation
         texture.extension = extension
         texture.label = os.path.basename(image.filepath or image.name)
-        self.links.new(combine.outputs[0], texture.inputs["Vector"])
-        separate = self.new(self.separate_color)
-        self.links.new(texture.outputs["Color"], separate.inputs[0])
-        result = [MmeSock(separate.outputs[k]) for k in range(3)]
-        result.append(MmeSock(texture.outputs["Alpha"]))
-        self.cache[key] = result
-        self.keep.extend(result)
-        return result
+        self.feed(texture.inputs["Vector"], coordinates)
+        return MmeSock(texture.outputs["Color"]), MmeSock(texture.outputs["Alpha"])

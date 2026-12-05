@@ -1,4 +1,5 @@
 from .model import (
+    UNASSIGNED_X_MATERIAL,
     XError,
     XMaterial,
     XMesh,
@@ -117,16 +118,7 @@ def x_read_mesh(block, matrix, named_materials):
                         mesh.materials.append(x_read_material(target, target.name))
             if n_mat and len(mesh.materials) < n_mat:
                 while len(mesh.materials) < n_mat:
-                    mesh.materials.append(
-                        XMaterial(
-                            "Material",
-                            (0.8, 0.8, 0.8, 1.0),
-                            0.0,
-                            (0.0, 0.0, 0.0),
-                            (0.0, 0.0, 0.0),
-                            "",
-                        )
-                    )
+                    mesh.materials.append(UNASSIGNED_X_MATERIAL)
         elif child.kind == "MeshNormals" and cd:
             count = int(cd[0])
             m = matrix

@@ -1,5 +1,6 @@
 import math
 
+from ..errors import FxUnsupported
 from ..program import FxFunction
 from ..types import FxValue
 from .frame import FxFrame
@@ -44,14 +45,40 @@ def fx_i_max(ex, nodes):
     return ex.elementwise(ex.B.max, a, b)
 
 
+def _is_constant_exponent(node):
+    kind = node[0]
+    if kind == "num":
+        return True
+    if kind in ("un", "cast"):
+        return _is_constant_exponent(node[2])
+    if kind == "bin":
+        return all(_is_constant_exponent(operand) for operand in node[2:4])
+    if kind == "ctor":
+        return all(_is_constant_exponent(operand) for operand in node[2])
+    return False
+
+
 def fx_i_pow(ex, nodes):
     a, b = fx_args(ex, nodes)
-    return ex.elementwise(ex.B.pow, FxValue(("f", a.t[1]), a.c), b)
+    power = ex.B.pow
+    pixel_power = getattr(ex.B, "pixel_pow", None)
+    if pixel_power is not None:
+        constant_exponent = _is_constant_exponent(nodes[1])
+        power = lambda base, exponent: pixel_power(base, exponent, constant_exponent)
+    return ex.elementwise(power, FxValue(("f", a.t[1]), a.c), b)
 
 
 def fx_i_fmod(ex, nodes):
     a, b = fx_args(ex, nodes)
     return ex.elementwise(ex.B.mod, FxValue(("f", a.t[1]), a.c), b)
+
+
+def fx_i_modf(ex, nodes):
+    value = ex.eval(nodes[0])
+    shape = ("f", value.t[1])
+    whole = [ex.B.unary("trunc", lane) for lane in value.c]
+    ex.assign(nodes[1], FxValue(shape, whole))
+    return FxValue(shape, [ex.B.mod(lane, 1.0) for lane in value.c])
 
 
 def fx_i_atan2(ex, nodes):
@@ -63,6 +90,11 @@ def fx_i_lerp(ex, nodes):
     a, b, t = fx_args(ex, nodes)
     B = ex.B
     return ex.elementwise(lambda x, y, s: B.add(x, B.mul(B.sub(y, x), s)), FxValue(("f", a.t[1]), a.c), b, t)
+
+
+def fx_i_mad(ex, nodes):
+    a, b, c = fx_args(ex, nodes)
+    return ex.elementwise(ex.B.mad, a, b, c)
 
 
 def fx_i_step(ex, nodes):
@@ -263,11 +295,15 @@ def fx_i_clip(ex, nodes):
     return FxValue("void", None)
 
 
-# Screen-space derivatives (ddx, ddy, fwidth) have no meaning when shading per vertex or per node, so they
-# evaluate to zero.
-def fx_i_zero_like(ex, nodes):
-    (a,) = fx_args(ex, nodes)
-    return FxValue(("f", a.t[1]), [ex.B.const(0.0)] * len(a.c))
+def fx_screen_derivative(axis, *, coarse=False):
+    def run(ex, nodes):
+        (a,) = fx_args(ex, nodes)
+        derivative = getattr(ex.env, "screen_derivative", None)
+        values = ([derivative(component, axis, coarse=coarse) for component in a.c]
+                  if derivative else [ex.B.const(0.0)] * len(a.c))
+        return FxValue(("f", a.t[1]), values)
+
+    return run
 
 
 def fx_i_radians(ex, nodes):
@@ -318,7 +354,7 @@ def fx_i_as_is(ex, nodes):
 
 # Factory for tex2D, tex2Dlod, tex2Dproj and tex1D; the mode decides how the coordinate is turned into u, v
 # and level of detail.
-def fx_texture_call(mode):
+def fx_texture_call(mode, *, volume=False):
     def run(ex, nodes):
         sampler = ex.eval(nodes[0])
         coord = ex.eval(nodes[1])
@@ -335,6 +371,10 @@ def fx_texture_call(mode):
             v = B.div(v, comps[3])
         elif mode == "1d":
             v = B.const(0.5)
+        if volume:
+            if len(comps) < (4 if mode == 'lod' else 3):
+                raise FxUnsupported('A volume texture sample requires three coordinates and an explicit LOD for tex3Dlod.')
+            return ex.sample_volume(info, u, v, comps[2], lod)
         return ex.sample(info, u, v, lod)
 
     return run
@@ -350,6 +390,7 @@ FX_INTRINSICS = {
     "fmod": fx_i_fmod,
     "atan2": fx_i_atan2,
     "lerp": fx_i_lerp,
+    "mad": fx_i_mad,
     "step": fx_i_step,
     "smoothstep": fx_i_smoothstep,
     "dot": fx_i_dot,
@@ -366,17 +407,18 @@ FX_INTRINSICS = {
     "all": fx_i_all,
     "any": fx_i_any,
     "clip": fx_i_clip,
-    "ddx": fx_i_zero_like,
-    "ddy": fx_i_zero_like,
-    "ddx_coarse": fx_i_zero_like,
-    "ddy_coarse": fx_i_zero_like,
-    "ddx_fine": fx_i_zero_like,
-    "ddy_fine": fx_i_zero_like,
-    "fwidth": fx_i_zero_like,
+    "ddx": fx_screen_derivative("x", coarse=True),
+    "ddy": fx_screen_derivative("y", coarse=True),
+    "ddx_coarse": fx_screen_derivative("x", coarse=True),
+    "ddy_coarse": fx_screen_derivative("y", coarse=True),
+    "ddx_fine": fx_screen_derivative("x"),
+    "ddy_fine": fx_screen_derivative("y"),
+    "fwidth": fx_screen_derivative("width", coarse=True),
     "radians": fx_i_radians,
     "degrees": fx_i_degrees,
     "isnan": fx_i_isnan,
     "sincos": fx_i_sincos,
+    "modf": fx_i_modf,
     "ldexp": fx_i_ldexp,
     "lit": fx_i_lit,
     "asfloat": fx_i_as_is,
@@ -389,8 +431,8 @@ FX_INTRINSICS = {
     "tex2Dproj": fx_texture_call("proj"),
     "tex1D": fx_texture_call("1d"),
     "tex1Dlod": fx_texture_call("lod"),
-    "tex3D": fx_texture_call("plain"),
-    "tex3Dlod": fx_texture_call("lod"),
+    "tex3D": fx_texture_call("plain", volume=True),
+    "tex3Dlod": fx_texture_call("lod", volume=True),
     "texCUBE": fx_texture_call("plain"),
     "texCUBElod": fx_texture_call("lod"),
 }

@@ -83,6 +83,10 @@ class FxCalls:
             raise FxUnsupported("unknown function %s" % name)
         if self.B.wants_text and (name in FX_GROUP_INTRINSICS or name in FX_NATIVE_INTRINSICS):
             args = [self.eval(a) for a in arg_nodes]
+            if self.B.resolved_intrinsic is not None:
+                resolved = self.B.resolved_intrinsic(self.B, name, args)
+                if resolved is not None:
+                    return resolved
             native = self.B.native_intrinsic(self, name, args) if name in FX_NATIVE_INTRINSICS else None
             if native is not None:
                 return native
@@ -109,7 +113,7 @@ class FxCalls:
             uv = self.eval(args[1])
             info = sampler.c
             if isinstance(info, FxSampler) and texture.t == "texture":
-                info = FxSampler(info.name, texture.c, info.states, info.register)
+                info = FxSampler(info.name, texture.c, info.states, info.register, info.native_slot)
             lod = None
             if lower == "samplelevel" and len(args) > 2:
                 lod = self.eval(args[2]).c[0]
@@ -119,6 +123,12 @@ class FxCalls:
     def sample(self, info, u, v, lod=None):
         comps = self.env.sample(self, info, u, v, lod)
         return FxValue(("f", (4,)), comps)
+
+    def sample_volume(self, info, u, v, w, lod):
+        sample = getattr(self.env, 'sample_volume', None)
+        if sample is None:
+            raise FxUnsupported('Volume texture sampling requires Rendered Scene.')
+        return FxValue(('f', (4,)), sample(self, info, u, v, w, lod))
 
     # Applies a scalar function across components, broadcasting scalars against vectors.
     def elementwise(self, fn, *values):

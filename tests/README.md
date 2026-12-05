@@ -18,3 +18,11 @@ The runner uses a temporary Blender profile. Use `--only mme_visibility xparse` 
 The manual controller and Tr-zero tests require third-party Thunder fixtures. Copy `Thunder_lv1.fx` and `Thunder_lv1.x` into `Thunder/` in your external fixture folder. The gate-cache test checks the local Lv2 fixture when available.
 
 The suite checks rendered output, keyed opacity, view-dependent geometry, MME package diagnostics, X parsing and importer fallback, PMM sync hooks and accessory keys, node edits, strip and gate caches, and shared bakes.
+
+## Live FX checks
+
+Run the Live FX scripts in Blender with `--factory-startup --offline-mode --python-exit-code 1` and set `NINESYNC_FX` to this checkout. Supply script-specific asset paths after Blender's `--` separator.
+
+- `t_live_fx_converters.py`, `t_live_fx_undo.py`, and `t_live_fx_node_library.py` cover conversion, undo and redo, and shared node groups.
+- `t_live_fx_import_setup.py` covers paired controller imports, shape-key bindings, and unsupported scene effects.
+- `t_live_fx_pmx.py` checks toon conversion on a supplied PMX model, and `t_live_fx_pass_graphs.py` checks accessory pass rebuilds and bakes.

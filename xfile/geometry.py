@@ -1,6 +1,6 @@
 import numpy as np
 
-from .model import XMaterial
+from .model import UNASSIGNED_X_MATERIAL
 
 
 # Merges all meshes of the file into one list with offset face and material indices, so the importer and
@@ -22,16 +22,7 @@ def merge_x_meshes(xscene):
             uvs.append(mesh.uvs[k] if k < len(mesh.uvs) else (0.0, 0.0))
             colors.append(mesh.colors.get(k, (1.0, 1.0, 1.0, 1.0)))
         has_colors = has_colors or bool(mesh.colors)
-        local_materials = list(mesh.materials) or [
-            XMaterial(
-                "Material",
-                (0.8, 0.8, 0.8, 1.0),
-                0.0,
-                (0.0, 0.0, 0.0),
-                (0.0, 0.0, 0.0),
-                "",
-            )
-        ]
+        local_materials = list(mesh.materials) or [UNASSIGNED_X_MATERIAL]
         materials.extend(local_materials)
         for index, face in enumerate(mesh.faces):
             faces.append(tuple(v + vertex_offset for v in face))

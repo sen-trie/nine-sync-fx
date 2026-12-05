@@ -135,6 +135,14 @@ def fx_global_int(program, name, values=None):
 # Turns each technique's script (RenderColorTarget, LoopByCount, LoopGetIndex, LoopEnd, Pass=) into a flat
 # list of draws with their enclosing loops.
 # Techniques without a script draw every pass once.
+def fx_named_passes(technique):
+    """D3DX GetPassByName resolves the first declaration, including duplicates."""
+    passes = {}
+    for fx_pass in technique.passes:
+        passes.setdefault(fx_pass.name, fx_pass)
+    return passes
+
+
 def fx_plan_draws(program, subset_count, values=None):
     draws = []
     order = 0
@@ -142,7 +150,7 @@ def fx_plan_draws(program, subset_count, values=None):
         technique = fx_pick_technique(program, subset)
         if technique is None:
             continue
-        passes = {p.name: p for p in technique.passes}
+        passes = fx_named_passes(technique)
         script = fx_technique_script(technique, program)
         if script is None:
             for fx_pass in technique.passes:

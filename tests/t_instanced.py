@@ -82,6 +82,11 @@ mb.mme_build_effect(scene, col, settings, A, r, XF, FXF, 1.0, {"Tr": {"kind": "s
 key_tr(r, [(0, 1.0), (40, 0.2)])
 passes = {c.name.split(".")[0].rsplit("_", 1)[-1]: c for c in r.children if c.get(mb.MME_PASS_KEY_PROP)}
 check(sorted(passes) == ["P0", "P1", "P2"], "three passes built (%s)" % sorted(passes))
+read_stages = [n for g in all_trees(passes["P0"].modifiers[0].node_group) for n in g.nodes
+               if n.label == "Read per-particle values"]
+check(len(read_stages) == 1 and len(read_stages[0].outputs) == 6
+      and all(socket.name and socket.is_linked for socket in read_stages[0].outputs),
+      "the six-channel handoff has one named read stage")
 def has_branch(obj):
     return any(n.label == "Transparency Order" for g in all_trees(obj.modifiers[0].node_group) for n in g.nodes)
 check(has_branch(passes["P0"]), "the affine additive pass has a Transparency Order switch")

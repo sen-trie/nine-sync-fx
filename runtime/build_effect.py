@@ -42,7 +42,7 @@ from ..fx.params import (
     fx_structural_params,
     fx_unsourced_reads,
 )
-from ..nodes.standard_groups import mme_save_core_library
+from ..nodes.stage_bodies import mme_group_effect_frames
 from ..nodes.user_frames import mme_clear_stash, mme_stash_pass, mme_unstash_pass
 from .build_pass import mme_build_pass
 from .bake_paths import mme_drop_pass_bake
@@ -88,33 +88,12 @@ from .visibility import (
 from .vs_eval import mme_self_tr_globals
 
 
-# Writes the user library once; a sync holds the writes back with library_batch and saves a single time when it ends, so ten new
-# effects cost one merge and rewrite of the library, not ten. The library keeps its lock, backup and atomic replace.
-def mme_save_library():
-    try:
-        count = mme_save_core_library()
-        log.info("%s updated: %d shared group(s)", MME_CORE_FILE, count)
-    except (OSError, RuntimeError) as error:
-        log.warning("%s could not be updated: %s", MME_CORE_FILE, error)
-
-
-def mme_library_batch_begin():
-    _mme_state["library_batch"] = False
-
-
-def mme_library_batch_end():
-    dirty = _mme_state.get("library_batch")
-    _mme_state["library_batch"] = None
-    if dirty:
-        mme_save_library()
-
 
 # Builds a whole effect on a root: syncs parameters and controls, samples keyed variants, then reconciles every
 # geometry draw without a render target with the pass objects in 'existing' (by logical pass key). A pass whose
 # build signature is unchanged keeps its object, node tree and bake; a changed one is replaced alone; a draw that
 # is gone loses its object. Without 'existing' (or with force) every pass is built.
-# Passes that fail are skipped. Shared groups are saved to the library if new ones were built and autosave is
-# on. The runtime's build_report lists reused, built, removed and failed passes.
+# Passes that fail are skipped. The runtime's build_report lists reused, built, removed and failed passes.
 # Returns the pass objects, the uncovered material subsets and the number of draws.
 def mme_build_effect(*args, **kwargs):
     return run_steps(mme_build_effect_steps(*args, **kwargs))
@@ -128,8 +107,11 @@ def mme_build_effect(*args, **kwargs):
 # The stale and queued-rebuild marks are cleared after the built values are recorded: scene updates during the build
 # compare against the old values and would mark the effect stale again.
 def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_path, unit, controls, existing=None, force=False):
-    _mme_runtimes.pop(root.name, None)
+    from .live_fx.render_policy import require_live_effect
+
     program = fx_parse_file(fx_path)
+    require_live_effect(fx_path, program=program)
+    _mme_runtimes.pop(root.name, None)
     mme_sync_params(root, program)
     values = mme_param_values(root, program)
     root["mme_controls"] = json.dumps(controls)
@@ -215,7 +197,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             if old is not None:
                 mme_stash_pass(old)
             try:
-                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene)
+                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene, pass_key=key)
             except Exception as error:
                 if old is not None:
                     mme_unstash_pass(old)
@@ -266,6 +248,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                 mme_drop_pass_bake(old)
                 remove_accessory_children_single(old)
                 report["removed"] += 1
+        mme_group_effect_frames(runtime)
     finally:
         if owns:
             mme_progress_end()
@@ -284,15 +267,14 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
         MME_CORE_FILE,
         stats["file"] - file_before,
     )
-    if stats["built"] > built_before and settings.mme_core_autosave:
-        if _mme_state.get("library_batch") is not None:
-            _mme_state["library_batch"] = True
-        else:
-            mme_save_library()
     covered = {d.subset for d in runtime.draws}
     uncovered = [s for s in range(len(runtime.materials)) if s not in covered]
     offscreen = sorted({d.target for d in runtime.draws if d.target})
-    skipped = [d.label for d in runtime.draws if d.kind == "buffer"]
+    fullscreen = [d.label for d in runtime.draws if d.kind == "buffer"]
+    skipped = [*(f"{label} (full-screen draw)" for label in fullscreen),
+               *(f"{d.label} (fixed-function draw)" for d in emitted if d.fx_pass.vs is None),
+               *report["errors"]]
+    skipped = list(dict.fromkeys(skipped))
     if offscreen:
         log.info(
             "effect '%s': offscreen targets %s are emulated by drawing their source shading directly",
@@ -309,12 +291,12 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             len(unsourced),
             unsourced,
         )
-    if skipped:
+    if fullscreen:
         log.info(
             "effect '%s': skipped %d full-screen pass(es), which this add-on does not support: %s",
             os.path.basename(fx_path),
-            len(skipped),
-            skipped,
+            len(fullscreen),
+            fullscreen,
         )
     stage = {name: sum(t.get(name, 0.0) for t in runtime.timing.values()) for name in ("analysis", "alpha", "precull", "strips", "graph")}
     log.info(

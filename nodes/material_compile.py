@@ -17,6 +17,7 @@ from ..fx.entry import (
 )
 from ..fx.errors import FxUnsupported
 from ..fx.interp.executor import FxExec
+from ..runtime.cleanup import mme_free_groups
 from ..xfile.textures import resolve_x_texture
 from .backend_ps import MmePsBackend
 from .images import mme_effect_image
@@ -33,6 +34,7 @@ from .names import (
     MME_INPUT_NODE_PREFIX,
     mme_varying_name,
 )
+from .stage_bodies import mme_generated_stage_groups, mme_share_stage
 
 
 # Passes with the same vertex shader share vertex-shader output attributes; this text identifies the shader.
@@ -73,8 +75,10 @@ def mme_owned(collection, owner):
 
 # Clears a group for regeneration but keeps its outputs, so users of the group keep their links.
 def mme_reset_group(group, keep_outputs=True):
+    bodies = mme_generated_stage_groups(group)
     for node in list(group.nodes):
         group.nodes.remove(node)
+    mme_free_groups(bodies)
     for item in list(group.interface.items_tree):
         if item.item_type != "SOCKET":
             continue
@@ -221,7 +225,9 @@ def mme_compile_material(name, runtime, draw, state, vs_outputs, owner=None):
     varyings = sorted(k for k in B.inputs if k.startswith(MME_VARYING_PREFIX) and B.kinds.get(k) == "GEOMETRY")
     uniforms = [[k, env.uniforms[k][0], env.uniforms[k][1]] for k in B.inputs if k in env.uniforms]
     loop_attrs = sorted(k for k in B.inputs if k.startswith(MME_LOOP_PREFIX))
-    return mat, varyings, uniforms, mode, loop_attrs, len(group.nodes)
+    count = len(group.nodes)
+    mme_share_stage(runtime, group)
+    return mat, varyings, uniforms, mode, loop_attrs, count
 
 
 # Plain material (diffuse colour times texture) used when the pixel shader cannot be converted; it carries a

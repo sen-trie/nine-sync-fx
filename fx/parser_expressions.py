@@ -56,11 +56,18 @@ class FxExpressionParser:
         name = self.peek(offset)[1]
         if not self.program.is_type(name) or name.lower() in ("texture", "sampler", "string", "void"):
             return None
-        if self.peek(offset + 1)[1] == ")":
-            return offset + 2
-        if self.peek(offset + 1)[1] == "[":
-            return None
-        return None
+        end = offset + 1
+        if self.peek(end)[1] == "[":
+            depth = 1
+            while depth:
+                end += 1
+                kind, token = self.peek(end)
+                if kind == "eof":
+                    return None
+                if kind == "op":
+                    depth += (token == "[") - (token == "]")
+            end += 1
+        return end + 1 if self.peek(end)[1] == ")" else None
 
     def parse_unary(self):
         if self.kind == "op":
@@ -76,11 +83,17 @@ class FxExpressionParser:
                 self.advance()
                 self.parse_qualifiers()
                 type_name = self.parse_type()
+                size = None
+                if self.accept("["):
+                    size = self.parse_expression()
+                    self.expect("]")
                 self.expect(")")
-                return ("cast", type_name, self.parse_unary())
+                value = self.parse_unary()
+                return ("cast", type_name, value, size) if size is not None else ("cast", type_name, value)
         return self.parse_postfix(self.parse_primary())
 
     def parse_primary(self):
+        position = self.pos
         kind, text = self.advance()
         if kind == "num":
             raw = text.rstrip("uUlLhH")
@@ -118,7 +131,7 @@ class FxExpressionParser:
         if text == "{":
             self.pos -= 1
             return self.parse_initializer()
-        raise FxError("unexpected token '%s' (token %d)" % (text, self.pos))
+        raise FxError("unexpected token '%s' (token %d)" % (text, position))
 
     def parse_args(self):
         self.expect("(")

@@ -358,8 +358,8 @@ def _bake(outer, x, y, source, live_input):
 # A rebuild reuses the earlier wrapper and only swaps the pass in it, so everything the user added stays as it was; the
 # capture and restore of the frames is the fallback for a wrapper of another layout. A held (stashed) wrapper may still
 # be used by the pass it replaces, which is removed once the new pass is in place.
-def mme_wrap_pass(top, name, owner, sprites):
-    stashed = mme_take_stash(owner)
+def mme_wrap_pass(top, name, owner, sprites, pass_key=None):
+    stashed = mme_take_stash(owner, pass_key)
     previous = stashed or mme_previous_wrapper(owner, name)
     if previous is not None and (stashed is not None or previous.users == 0):
         try:

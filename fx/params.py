@@ -110,10 +110,10 @@ def fx_find_params(program):
 # Names of globals the vertex shader entry points can read, found by walking the function bodies, called
 # functions and global initialisers.
 # Used to know which parameters change geometry.
-def fx_vs_globals(program, passes=None, stages=("vs",)):
+def fx_vs_globals(program, passes=None, stages=("vs",), global_names=()):
     names = set()
     seen = set()
-    stack = []
+    stack = [("id", name) for name in global_names]
     if passes is None:
         passes = [fx_pass for technique in program.techniques for fx_pass in technique.passes]
     for technique in [None]:

@@ -34,6 +34,14 @@ class FxNumpyBackend:
     def mul(self, a, b):
         return np.multiply(a, b, dtype=self.dtype)
 
+    def mad(self, a, b, c):
+        if self.dtype == np.float32:
+            # A float32 product fits exactly in float64. Keep that precision
+            # through the addition, as observed on the D3D9 reference device.
+            a, b, c = (np.asarray(value, dtype=np.float32) for value in (a, b, c))
+            return (np.multiply(a, b, dtype=np.float64) + c).astype(np.float32)
+        return self.add(self.mul(a, b), c)
+
     def div(self, a, b):
         return np.divide(a, b, dtype=self.dtype)
 
@@ -61,10 +69,10 @@ class FxNumpyBackend:
         return np.arctan2(a, b, dtype=self.dtype)
 
     def min(self, a, b):
-        return np.minimum(a, b, dtype=self.dtype)
+        return np.fmin(a, b, dtype=self.dtype)
 
     def max(self, a, b):
-        return np.maximum(a, b, dtype=self.dtype)
+        return np.fmax(a, b, dtype=self.dtype)
 
     def cmp(self, op, a, b):
         return FX_NP_CMP[op](a, b).astype(self.dtype)
@@ -113,6 +121,39 @@ class FxNumpyBackend:
 
     def tag(self, x, label):
         pass
+
+
+class FxD3D9PixelBackend(FxNumpyBackend):
+    @staticmethod
+    def _product(a, b, dtype):
+        # The reference D3D9Ex device returns positive zero when either
+        # operand is zero, including when the other is NaN or infinity.
+        nonzero = np.logical_and(np.not_equal(a, 0), np.not_equal(b, 0))
+        result = np.zeros(nonzero.shape, dtype=dtype)
+        return np.multiply(a, b, dtype=dtype, out=result, where=nonzero)
+
+    def mul(self, a, b):
+        return self._product(a, b, self.dtype)
+
+    def mad(self, a, b, c):
+        if self.dtype != np.float32:
+            return super().mad(a, b, c)
+        a, b, c = (np.asarray(value, dtype=np.float32) for value in (a, b, c))
+        return (self._product(a, b, np.float64) + c).astype(np.float32)
+
+    def div(self, a, b):
+        # Pixel shaders divide with reciprocal followed by MUL. A zero
+        # numerator or the zero reciprocal of an infinity zeros the product.
+        nonzero = np.logical_and(np.not_equal(a, 0), np.logical_not(np.isinf(b)))
+        result = np.zeros(nonzero.shape, dtype=self.dtype)
+        return np.divide(a, b, dtype=self.dtype, out=result, where=nonzero)
+
+    def pixel_pow(self, base, exponent, constant_exponent):
+        # D3D9 POW uses abs(base). The ps_3_0 compiler uses signed
+        # multiplication or reciprocals for small literal integer powers.
+        if constant_exponent and self.known(exponent) in range(-3, 7):
+            return self.pow(base, exponent)
+        return self.pow(np.abs(base), exponent)
 
 
 FX_NP_UNARY = {

@@ -1,15 +1,13 @@
 from bpy.types import Panel
 
-from ...common.constants import (
-    NINESYNC_CATEGORY,
-    NINESYNC_FX_LABEL,
-)
+from ...common.constants import NINESYNC_CATEGORY, NINESYNC_FX_LABEL
 from ...common.state import _mme_state
 from ..helpers import draw_wrapped
 from ..relink import (
     stale_settings_message,
     settings_outdated,
 )
+from .selected import draw_skipped_pass_notice
 
 
 class NINESYNC_FX_PT_main(Panel):
@@ -31,3 +29,4 @@ class NINESYNC_FX_PT_main(Panel):
         row.operator("ninesync_fx.refresh_effects", text="Rebuild Changed Effects", icon="SHADERFX")
         force = layout.operator("ninesync_fx.refresh_effects", text="Force Rebuild All", icon="FILE_REFRESH")
         force.force = True
+        draw_skipped_pass_notice(layout, context)

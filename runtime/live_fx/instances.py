@@ -1,0 +1,158 @@
+"""Adapt the shared FX draw planner's loops to an existing evaluated mesh."""
+
+from ...fx.interp.executor import FxExec
+from ...fx.types import FxValue, fx_resolve_type
+from ...fx.errors import FxUnsupported
+from ...nodes.socket import MmeSock
+
+
+def _dependent_counts(loops):
+    counters = set()
+    for variable, _, parameter in loops:
+        if parameter in counters:
+            return True
+        if variable:
+            counters.add(variable)
+    return False
+
+
+def _counter_type(env, variable):
+    declaration = env.program.globals.get(variable)
+    if declaration is None:
+        raise FxUnsupported(f"Unknown LoopGetIndex global {variable!r}.")
+    t = fx_resolve_type(declaration.type, env.program)
+    if t not in (("i", ()), ("f", ())):
+        raise FxUnsupported("LoopGetIndex requires a numeric scalar global.")
+    return t
+
+
+def loop_fields(env):
+    if hasattr(env, "instance_fields"):
+        return env.instance_fields
+    B = env.backend
+    counts, variables = [], {}
+    name = "nsfx_" + B.tree["ninesync_fx_token"] + "_instance"
+    dependent = _dependent_counts(env.analysis.loops)
+    if dependent:
+        for ordinal, (variable, _, _) in enumerate(env.analysis.loops):
+            if not variable:
+                continue
+            attr = B.new("GeometryNodeInputNamedAttribute")
+            attr.data_type = "INT"
+            attr.inputs["Name"].default_value = f"{name}_{ordinal}"
+            variables[variable] = FxValue(_counter_type(env, variable), [MmeSock(attr.outputs["Attribute"])])
+        env.instance_fields = variables, None, name
+        return env.instance_fields
+    attr = B.new("GeometryNodeInputNamedAttribute")
+    attr.data_type = "INT"
+    attr.inputs["Name"].default_value = name
+    remaining = MmeSock(attr.outputs["Attribute"])
+    execution = FxExec(env.program, B, env)
+    env._building_instance_counts = True
+    try:
+        for _, _, parameter in env.analysis.loops:
+            counts.append(_uniform_count(env, execution, parameter))
+    finally:
+        env._building_instance_counts = False
+    for (variable, _count, _parameter), count in reversed(list(zip(env.analysis.loops, counts))):
+        if variable:
+            # Guard zero-count arithmetic; a zero loop still emits no geometry.
+            if variable not in variables:
+                variables[variable] = FxValue(_counter_type(env, variable), [B.imod(remaining, B.max(count, 1.0))])
+        remaining = B.idiv(remaining, B.max(count, 1.0))
+    total = 1.0
+    for count in counts:
+        total = B.mul(total, count)
+    env.instance_fields = variables, total, name
+    return env.instance_fields
+
+
+def _uniform_count(env, execution, parameter):
+    declaration = env.program.globals.get(parameter)
+    if declaration is None:
+        try:
+            source = float(parameter)
+        except ValueError:
+            raise FxUnsupported(f"LoopByCount {parameter!r} references an unknown effect parameter.") from None
+    else:
+        if "static" in declaration.quals:
+            raise FxUnsupported(f"LoopByCount {parameter!r} is static and is not an exposed native MME effect parameter.")
+        value = execution.global_value(parameter)
+        if value.t not in (("f", ()), ("i", ()), ("b", ())):
+            raise FxUnsupported(f"LoopByCount {parameter!r} requires a uniform numeric scalar.")
+        source = value.c[0]
+    return env.backend.unary("floor", env.backend.max(source, 0.0))
+
+
+def _store_index(B, points, name, index):
+    store = B.new("GeometryNodeStoreNamedAttribute")
+    store.domain, store.data_type = "POINT", "INT"
+    store.inputs["Name"].default_value = name
+    B.links.new(points, store.inputs["Geometry"])
+    B.links.new(index, store.inputs["Value"])
+    return store.outputs["Geometry"]
+
+
+def _dependent_points(env, name):
+    B = env.backend
+    execution = FxExec(env.program, B, env)
+    loops = env.analysis.loops
+
+    def build(level, counters, attributes):
+        variable, _, parameter = loops[level]
+        count = counters.get(parameter)
+        if count is None:
+            count = _uniform_count(env, execution, parameter)
+        attribute = f"{name}_{level}"
+        if level == len(loops) - 1:
+            points = B.new("GeometryNodePoints")
+            B.feed(points.inputs["Count"], count)
+            result = points.outputs[0]
+            if variable:
+                index = B.new("GeometryNodeInputIndex")
+                result = _store_index(B, result, attribute, index.outputs[0])
+            for outer_name, index_socket in attributes:
+                result = _store_index(B, result, outer_name, index_socket)
+            return result
+        entry = B.new("GeometryNodeRepeatInput")
+        exit = B.new("GeometryNodeRepeatOutput")
+        entry.pair_with_output(exit)
+        B.feed(entry.inputs["Iterations"], count)
+        index = entry.outputs["Iteration"]
+        if variable:
+            counters = {**counters, variable: MmeSock(index)}
+            attributes = (*attributes, (attribute, index))
+        current = build(level + 1, counters, attributes)
+        join = B.new("GeometryNodeJoinGeometry")
+        # Blender inserts each new multi-input link before the previous links.
+        B.links.new(current, join.inputs["Geometry"])
+        B.links.new(entry.outputs["Geometry"], join.inputs["Geometry"])
+        B.links.new(join.outputs["Geometry"], exit.inputs["Geometry"])
+        return exit.outputs["Geometry"]
+
+    env._building_instance_counts = True
+    try:
+        return build(0, {}, ())
+    finally:
+        env._building_instance_counts = False
+
+
+def duplicate(env, geometry):
+    B = env.backend
+    _variables, count, name = loop_fields(env)
+    if count is None:
+        points_output = _dependent_points(env, name)
+    else:
+        points = B.new("GeometryNodePoints")
+        points.label = "One copy per MME loop iteration"
+        B.feed(points.inputs["Count"], count)
+        index = B.new("GeometryNodeInputIndex")
+        points_output = _store_index(B, points.outputs[0], name, index.outputs[0])
+    instance = B.new("GeometryNodeInstanceOnPoints")
+    B.links.new(points_output, instance.inputs["Points"])
+    B.links.new(geometry.socket, instance.inputs["Instance"])
+    realize = B.new("GeometryNodeRealizeInstances")
+    B.links.new(instance.outputs[0], realize.inputs[0])
+    B.tree["ninesync_fx_instance_loops"] = True
+    env.warnings.add("Instance loops duplicate the evaluated mesh before vertex shading; large counts increase memory use.")
+    return MmeSock(realize.outputs[0])

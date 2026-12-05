@@ -1,6 +1,8 @@
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
-import shutil, types
+import json, shutil, types
+from uuid import uuid4
+from ninesync_fx.accessories.keying import accessory_record, record_keys
 
 failed = []
 
@@ -15,15 +17,16 @@ scene = bpy.context.scene
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 settings = scene.ninesync_fx
-work = tempfile.mkdtemp(prefix="ninesync_keys_")
+work = os.path.join(FIX, "out", f"accessory-keys-{uuid4().hex}")
+os.makedirs(work)
 plain = os.path.join(work, "thing.x")
 shutil.copy(FIX + "/plain/plainthing.x", plain)
 pmm = os.path.join(work, "p.pmm")
 open(pmm, "wb").close()
 
 
-def key(frame, x=0.0, opacity=1.0, parent=(-1, 0), visible=1):
-    return mb.AccessoryKey(frame, visible, parent[0], parent[1], (x, 0.0, 0.0), (0.0, 0.0, 0.0), 1.0, 0, opacity)
+def key(frame, x=0.0, opacity=1.0, parent=(-1, 0), visible=1, yaw=0.0, scale=1.0):
+    return mb.AccessoryKey(frame, visible, parent[0], parent[1], (x, 0.0, 0.0), (0.0, yaw, 0.0), scale, 0, opacity)
 
 
 arm_data = bpy.data.armatures.new("rig")
@@ -57,10 +60,20 @@ def curve(root, path, index=0):
     return next((f for f in mb.iter_fcurves(root.animation_data.action) if f.data_path == path and f.array_index == index), None)
 
 
-keys = [key(0, 1.0), key(10, 2.0, 0.5)]
+keys = [key(0, 1.0), key(10, 2.0, 0.5, yaw=.6, scale=2)]
 root = sync(keys)
 loc = curve(root, "location", 0)
-check("keys written in bulk, linear", [tuple(p.co) for p in loc.keyframe_points] == [(0.0, 1.0), (10.0, 2.0)] and all(p.interpolation == "LINEAR" for p in loc.keyframe_points))
+check("native position and rotation hold between keys", loc.evaluate(5) == 1 and curve(root, "rotation_euler", 2).evaluate(5) == 0)
+check("native scale and opacity interpolate", curve(root, "scale").evaluate(5) == 1.5 and curve(root, '["mme_tr"]').evaluate(5) == .75)
+
+previous = accessory_record(root)
+for point in loc.keyframe_points:
+    point.interpolation = "LINEAR"
+loc.update()
+record_keys(root, previous["source"], json.dumps(json.loads(previous["settings"])[:2]))
+root = sync(keys)
+loc = curve(root, "location", 0)
+check("unchanged legacy tracks use native interpolation on sync", loc.evaluate(5) == 1)
 loc.keyframe_points[0].co[1] = 7.0
 loc.update()
 root = sync(keys)

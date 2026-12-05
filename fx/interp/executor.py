@@ -1,4 +1,4 @@
-from ..constants import FX_CALL_DEPTH
+from ..constants import FX_CALL_DEPTH, FX_INFER_ARRAY
 from ..errors import (
     FxError,
     FxUnsupported,
@@ -6,6 +6,8 @@ from ..errors import (
 from ..program import FxStruct
 from ..types import (
     FxSampler,
+    FxMissingInput,
+    fx_sampler_scope,
     FxValue,
     fx_array_type,
     fx_count,
@@ -134,25 +136,29 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
     # evaluate their initialiser.
     def default_global(self, g):
         t = fx_resolve_type(g.type, self.program)
-        if t == "sampler":
-            texture = None
-            states = {}
-            if g.init is not None and g.init[0] == "sampler_state":
-                states = g.init[1]
-                tex = states.get("texture")
-                if tex:
-                    texture = "".join(tex).strip("<>() ")
-            return FxValue("sampler", FxSampler(g.name, texture, states, g.register))
-        if t == "texture":
-            return FxValue("texture", g.name)
-        if t == "string":
-            return FxValue("string", self.eval(g.init).c if g.init is not None else "")
+        if g.array == FX_INFER_ARRAY:
+            return self.infer_array(t, g.init)
         if g.array is not None and not fx_is_array(t):
-            size = self.const_int(g.array) if g.array is not None else None
+            size = self.const_int(g.array)
             at = fx_array_type(t, size)
             if g.init is not None:
                 return self.convert(self.eval_init(g.init, at), at)
             return self.zero(at)
+        if t == "sampler":
+            texture = None
+            states = {}
+            if g.init is not None:
+                if g.init[0] != "sampler_state":
+                    return self.convert(self.eval(g.init), t)
+                states = g.init[1]
+                tex = states.get("texture")
+                if tex:
+                    texture = "".join(tex).strip("<>() ")
+            return FxValue("sampler", FxSampler(g.name, texture, states, g.register, fx_sampler_scope(self.program, g, getattr(self.env, "sampler_names", None))))
+        if t == "texture":
+            return FxValue("texture", g.name)
+        if t == "string":
+            return FxValue("string", self.eval(g.init).c if g.init is not None else "")
         if g.init is None:
             return self.zero(t)
         if g.init[0] == "init":
@@ -160,6 +166,34 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
         if g.init[0] == "compile":
             return FxValue("void", None)
         return self.convert(self.eval(g.init), t)
+
+    def pack_numeric_array(self, element_type, size, components, source_base):
+        width = fx_count(element_type[1])
+        elements = [
+            self.convert(FxValue((source_base, element_type[1]), components[start:start + width]), element_type)
+            for start in range(0, size * width, width)
+        ]
+        return FxValue(fx_array_type(element_type, size), elements)
+
+    def infer_array(self, element_type, init):
+        if init is None or init == ("init", []):
+            raise FxUnsupported("An unsized array requires an initializer.")
+        if init[0] != "init":
+            value = self.eval(init)
+            if not fx_is_array(value.t):
+                raise FxUnsupported("An unsized array requires an array value or an initializer list.")
+            return self.convert(value, fx_array_type(element_type, len(value.c)))
+        if fx_is_numeric(element_type):
+            components = []
+            for value in self.flatten_init(init):
+                if not fx_is_numeric(value.t):
+                    raise FxUnsupported("A numeric array requires numeric initializer components.")
+                components.extend(self.convert(value, (element_type[0], value.t[1])).c)
+            size, remainder = divmod(len(components), fx_count(element_type[1]))
+            if not size or remainder:
+                raise FxUnsupported("An unsized array initializer must fill complete elements.")
+            return self.pack_numeric_array(element_type, size, components, element_type[0])
+        return self.eval_init(init, fx_array_type(element_type, len(init[1])))
 
     # Fills a type from an HLSL initialiser list {..}; scalars are broadcast and missing parts are zero.
     def eval_init(self, node, t):
@@ -173,6 +207,8 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
             comps = (comps + [self.B.const(0.0)] * n)[:n]
             return self.convert(FxValue(("f", t[1]), comps), t)
         if fx_is_array(t):
+            if node[0] == "cast" and len(node) == 4:
+                return self.convert(self.eval(node), t)
             items = node[1] if node[0] == "init" else [node]
             elems = []
             flat = None
@@ -239,6 +275,8 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
         B = self.B
         if t is None or t == "void":
             return value
+        if isinstance(value, FxMissingInput):
+            return value if value.t == t else FxMissingInput(t, value.make_error)
         if fx_is_numeric(t):
             if not fx_is_numeric(value.t):
                 if isinstance(value.t, FxStruct):
@@ -290,19 +328,28 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
 
     # Calls a function in a fresh frame with the mask reset. Out and inout parameters are returned so the
     # caller can write them back.
-    def run_function(self, function, args):
+    def run_function(self, function, args, *, untouched_out=None):
         if self.depth > FX_CALL_DEPTH:
             raise FxUnsupported("call depth exceeded")
         frame = FxFrame(function)
         scope = frame.scopes[0]
-        for param, arg in zip(function.params, args):
+        for index, param in enumerate(function.params):
+            arg = args[index] if index < len(args) else None
             pt = fx_resolve_type(param.type, self.program)
             if param.array is not None and not fx_is_array(pt):
                 pt = fx_array_type(pt, self.const_int(param.array))
-            if arg is None:
-                scope[param.name] = self.zero(pt) if param.default is None else self.convert(self.eval(param.default), pt)
-            else:
-                scope[param.name] = self.convert(arg, pt)
+            if arg is None and param.default is not None:
+                # Defaults refer to the declaration's globals, even when a caller shadows one.
+                saved_frames, saved_mask = self.frames, self.mask
+                self.frames, self.mask = [], 1.0
+                try:
+                    arg = self.eval(param.default)
+                finally:
+                    self.frames, self.mask = saved_frames, saved_mask
+            scope[param.name] = self.zero(pt) if arg is None else self.convert(arg, pt)
+        initial_out = ({param.name: scope[param.name] for param in function.params
+                        if "out" in param.quals and "inout" not in param.quals}
+                       if untouched_out is not None else {})
         saved_mask = self.mask
         self.mask = 1.0
         self.frames.append(frame)
@@ -321,6 +368,8 @@ class FxExec(FxStatements, FxExpressions, FxCalls):
         for param in function.params:
             if "out" in param.quals or "inout" in param.quals:
                 outs[param.name] = scope[param.name]
+                if param.name in initial_out and scope[param.name] is initial_out[param.name]:
+                    untouched_out.add(param.name)
         return result, outs
 
 

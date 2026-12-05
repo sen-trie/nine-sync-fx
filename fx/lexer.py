@@ -15,12 +15,16 @@ FX_TOKEN = re.compile(
 
 # Returns (kind, text) pairs without whitespace and ends with an 'eof' token so the parser never indexes past
 # the end.
-def fx_tokenize(text):
+def fx_tokenize(text, *, spans=None):
     tokens = []
     for match in FX_TOKEN.finditer(text):
         kind = match.lastgroup
         if kind == "ws":
             continue
         tokens.append((kind, match.group(0)))
+        if spans is not None:
+            spans.append(match.span())
     tokens.append(("eof", ""))
+    if spans is not None:
+        spans.append((len(text), len(text)))
     return tokens

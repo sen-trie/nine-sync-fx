@@ -20,6 +20,12 @@ class XMaterial(NamedTuple):
     specular: Tuple[float, float, float]
     emissive: Tuple[float, float, float]
     texture: str
+    assigned: bool = True
+
+
+UNASSIGNED_X_MATERIAL = XMaterial(
+    "Material", (0.8, 0.8, 0.8, 1.0), 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "", assigned=False,
+)
 
 
 # One mesh in accessory space. Normals (taken from the per-corner lists) and colours are keyed by vertex

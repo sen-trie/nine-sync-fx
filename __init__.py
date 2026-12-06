@@ -1,9 +1,9 @@
-ADDON_VERSION = (0, 8, 0)
+ADDON_VERSION = (0, 8, 1)
 
 bl_info = {
     "name": "NineSync: FX Importer",
     "author": "sentrie",
-    "version": ADDON_VERSION,
+    "version": (0, 8, 1),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > NineSync",
     "description": "⑨-Sync FX: import MikuMikuDance accessories (.x) and run their MME effects (.fx) through Geometry Nodes and shader nodes. Works alone or with NineSync: PMM Bridge",
@@ -22,7 +22,9 @@ from bpy.props import BoolProperty, EnumProperty, PointerProperty
 
 from . import hooks
 from .i18n import translations
+from .common.compositor_assets import set_compositor_assets_enabled, unregister_compositor_assets
 from .common.constants import (
+    ADDON_PACKAGE,
     MIN_BLENDER,
     NINESYNC_NAME,
 )
@@ -130,6 +132,9 @@ def _register_all():
     bpy.types.TOPBAR_MT_file_import.append(menu_import_accessory)
     bpy.types.VIEW3D_MT_object.remove(menu_model_effects)
     bpy.types.VIEW3D_MT_object.append(menu_model_effects)
+    add_on = bpy.context.preferences.addons.get(ADDON_PACKAGE)
+    preferences = add_on.preferences if add_on else None
+    set_compositor_assets_enabled(getattr(preferences, "show_compositor_groups", True))
     remove_handlers()
     bpy.app.handlers.frame_change_post.append(mme_frame_handler)
     bpy.app.handlers.load_post.append(mme_load_handler)
@@ -146,6 +151,7 @@ def unregister():
     if not _install["registered"]:
         return
     _install["registered"] = False
+    unregister_compositor_assets()
     restore_mmd_panels()
     unregister_material_controls()
     remove_handlers()

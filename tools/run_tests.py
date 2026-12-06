@@ -12,11 +12,10 @@ REPO = os.path.dirname(HERE)
 TESTS = os.path.join(REPO, "tests")
 
 THUNDER = ("Thunder/Thunder_lv1.fx", "Thunder/Thunder_lv1.x")
-PURE = ("adapter_recognition", "digest", "mme_analyzer", "paths")
+PURE = ("digest", "mme_analyzer", "paths")
 
 BLENDER = [
     "accessory_keys",
-    "adapter_scene",
     "bake_store",
     "cache",
     "emm",

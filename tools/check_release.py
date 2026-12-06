@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import os
 import re
@@ -34,6 +35,19 @@ def main():
     version = ".".join(match.groups()) if match else None
     if version != manifest.get("version"):
         problems.append("ADDON_VERSION %s differs from manifest version %s" % (version, manifest.get("version")))
+    info_node = next(
+        (statement.value for statement in ast.parse(init).body
+         if isinstance(statement, ast.Assign) and len(statement.targets) == 1
+         and getattr(statement.targets[0], "id", None) == "bl_info"),
+        None,
+    )
+    try:
+        info_version = ".".join(map(str, ast.literal_eval(info_node)["version"]))
+    except (ValueError, TypeError, KeyError):
+        problems.append("Blender requires literal bl_info metadata in the legacy add-on")
+    else:
+        if info_version != version:
+            problems.append("bl_info version differs from ADDON_VERSION")
     if not re.search(r'"author":\s*"[^"]+"', init):
         problems.append("bl_info author is empty")
     for key in ("doc_url", "tracker_url"):
@@ -52,8 +66,9 @@ def main():
             problems.append("manifest build excludes lack %s" % item)
     if not re.search(r"^## %s\s*$" % re.escape(manifest.get("version", "")), read("CHANGELOG.md"), re.M):
         problems.append("CHANGELOG.md has no entry for %s" % manifest.get("version"))
-    if not os.path.isfile(os.path.join(REPO, "data", "mme_core.blend")):
-        problems.append("data/mme_core.blend is missing")
+    for asset_file in ("data/mme_core.blend", "data/blender_assets.cats.txt"):
+        if not os.path.isfile(os.path.join(REPO, asset_file)):
+            problems.append(f"{asset_file} is missing")
     core = os.environ.get("NINESYNC_CORE")
     if core and os.path.isfile(os.path.join(core, "hooks.py")):
         digests = [hashlib.sha256(open(os.path.join(p, "hooks.py"), "rb").read()).hexdigest() for p in (REPO, core)]

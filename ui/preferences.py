@@ -2,11 +2,17 @@ import bpy
 from bpy.props import BoolProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences
 
+from ..common.compositor_assets import set_compositor_assets_enabled
 from ..common.constants import ADDON_PACKAGE, MME_BAKE_STORE_LIMIT, MME_CACHE_LIMIT, MME_KEY_PROP
-from ..common.scene_utils import short_text
+from ..common.scene_utils import redraw_all, short_text
 from ..nodes.core_library import mme_core_names
 from ..nodes.library_store import mme_core_path, mme_library_fallback
 from .helpers import draw_wrapped
+
+
+def update_compositor_visibility(preferences, _context):
+    set_compositor_assets_enabled(preferences.show_compositor_groups)
+    redraw_all()
 
 
 # Both the standalone and the bundled add-on read the same two settings, so pointing them at one folder makes them share
@@ -36,17 +42,18 @@ class NineSyncFXPreferences(AddonPreferences):
         soft_max=131072,
     )
 
-    experimental_mme_adapters: BoolProperty(
-        name="Experimental MME Scene Effects",
-        description="Show the local effect analyzer and opt-in Blender Scene Effects",
-        default=False,
+    show_compositor_groups: BoolProperty(
+        name="Enable Compositor Groups",
+        description="Show the bundled NineSync compositor catalog in the Asset Browser and Compositor Asset Shelf",
+        default=True,
+        update=update_compositor_visibility,
     )
 
     def draw(self, context):
         self.layout.prop(self, "cache_dir")
         self.layout.prop(self, "cache_limit_mb")
         self.layout.prop(self, "bake_limit_mb")
-        self.layout.prop(self, "experimental_mme_adapters")
+        self.layout.prop(self, "show_compositor_groups")
         draw_node_library(self.layout)
 
 

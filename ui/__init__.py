@@ -43,7 +43,6 @@ from .properties import (
     NineSyncFXSettings,
 )
 
-from ..experimental_adapters.ui import CLASSES as EXPERIMENTAL_CLASSES
 
 
 CLASSES = (
@@ -80,5 +79,4 @@ CLASSES = (
     NINESYNC_FX_PT_settings,
     NINESYNC_FX_PT_bake,
     NINESYNC_FX_PT_effects,
-    *EXPERIMENTAL_CLASSES,
 )

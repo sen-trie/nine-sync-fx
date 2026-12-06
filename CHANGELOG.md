@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Added an Asset Browser library with 36 live MME compositor groups, including AutoLuminous Basic and Full, and 18 groups with packed sample playback.
+
 ## 0.8.0
 
 - **Apply Effect (.fx)** adds editable shader materials or Geometry Nodes deformation to existing Blender meshes.

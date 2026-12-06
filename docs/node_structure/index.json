@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "name": "o_Tonemap",
+      "version": "0.7",
+      "entrypoint": "o_Tonemap.fx",
+      "fingerprint": "0706bb47a629d1d32f9926282f8caaf81c34117233123227089e58bfc670ea67",
+      "adapter": "tonemap_lut",
+      "structure": "tonemap_lut.json",
+      "lookup": {
+        "file": "bitmap/Default.bmp",
+        "sha256": "68c3b8481ef9a7bd637bafc5217896e4efffee2ffdd8bbd25b9832b374c56510"
+      },
+      "upstream_rank": 13,
+      "status": "enabled"
+    },
+    {
+      "name": "Soboro Diffusion7",
+      "version": "7",
+      "entrypoint": "Diffusion.fx",
+      "fingerprint": "e5b08117bf7976d206ee5163b3c205eaa2032022881c1ae821792a75d27703dd",
+      "adapter": "soboro_diffusion",
+      "structure": "soboro_diffusion.json",
+      "upstream_rank": 3,
+      "status": "enabled"
+    },
+    {
+      "name": "o_DLAA",
+      "version": "0.1",
+      "entrypoint": "o_DLAA.fx",
+      "fingerprint": "f530a6d1eee61828a2a9a707ac28d774ef5ade8ada379a917364b756e219fe9b",
+      "adapter": "otamon_dlaa",
+      "structure": "otamon_dlaa.json",
+      "upstream_rank": 43,
+      "status": "enabled"
+    },
+    {
+      "name": "ScreenTex",
+      "version": "0.0.4",
+      "entrypoint": "ScreenTex.fx",
+      "fingerprint": "f1207fe0f5701aebd1f812da094da3f9f0eea551cc8ac0e47a3cacc0a44b5484",
+      "adapter": "harigane_screen_tex",
+      "structure": "harigane_screen_tex.json",
+      "upstream_rank": 35,
+      "status": "enabled",
+      "lookup": {
+        "file": "sample.png",
+        "sha256": "bcc9767dc1ec978647345f676483eddbc524b8f95dbc93b14c8348c4eb9b3b90"
+      }
+    },
+    {
+      "name": "PowerGaussian",
+      "version": "0.0.1",
+      "entrypoint": "PowerGaussian.fx",
+      "fingerprint": "35f37d78fb61c04f7745b33f2c2239090f9871f92e1831ae806faf48d6a1ea0e",
+      "adapter": "power_gaussian",
+      "structure": "power_gaussian.json",
+      "upstream_rank": 48,
+      "status": "review"
+    },
+    {
+      "name": "MipGaussian",
+      "version": "0.0.1",
+      "entrypoint": "MipGaussian.fx",
+      "fingerprint": "26d9298ef19a8cd1c166c2948ad631b3e11ba284b416b5dc86f0dd1d08bd9e4f",
+      "adapter": "mip_gaussian",
+      "structure": "mip_gaussian.json",
+      "upstream_rank": 48,
+      "status": "review"
+    },
+    {
+      "name": "o_OpticalBlur",
+      "version": "0.1",
+      "entrypoint": "o_OpticalBlur.fx",
+      "fingerprint": "2a18c6e0f667f00617feebd1995499cc4ce85792da3e722ca686169bc7bdbd5c",
+      "adapter": "optical_blur",
+      "structure": "optical_blur.json",
+      "upstream_rank": 96,
+      "status": "review"
+    },
+    {
+      "name": "o_disAlphaBlend",
+      "version": "0.1",
+      "entrypoint": "o_disAlphaBlend.fx",
+      "fingerprint": "4e78658ab63aa4f885985bae5bc44fed7768f2f76e993c55ec28d22e34049966",
+      "adapter": "otamon_dis_alpha_blend",
+      "structure": "otamon_dis_alpha_blend.json",
+      "upstream_rank": 98,
+      "status": "review"
+    },
+    {
+      "name": "o_Vignette",
+      "version": "0.3a",
+      "entrypoint": "o_Vignette.fx",
+      "fingerprint": "440d2e4d588646ef9fa2a0171b3ac8223114e7136cbdae9cce0fa035c40a8de4",
+      "adapter": "otamon_vignette",
+      "structure": "otamon_vignette.json",
+      "upstream_rank": 70,
+      "status": "enabled"
+    },
+    {
+      "name": "o_Vignette_HQ",
+      "version": "0.3a",
+      "entrypoint": "o_Vignette_HQ.fx",
+      "fingerprint": "1e0303f2b0255accd92d8800e3c8b337bb0a3ed9a240b10f447f3b812fefa2a1",
+      "adapter": "otamon_vignette_hq",
+      "structure": "otamon_vignette_hq.json",
+      "upstream_rank": 70,
+      "status": "enabled"
+    },
+    {
+      "name": "o_SelfOverlay",
+      "version": "0.6",
+      "entrypoint": "o_SelfOverlay.fx",
+      "fingerprint": "8c48b24ce2fe03c7f30f0554e7a119011abf61d6e69913e70034d7559820a86a",
+      "adapter": "otamon_selfoverlay",
+      "structure": "otamon_selfoverlay.json",
+      "upstream_rank": 9,
+      "status": "enabled"
+    },
+    {
+      "name": "o_SelfOverlay_Soft",
+      "version": "0.6",
+      "entrypoint": "o_SelfOverlay_Soft.fx",
+      "fingerprint": "af43ad6ae2945c6f2c9b1fae7e0949b24f45306c21c77b3ca3995def854b0927",
+      "adapter": "otamon_selfoverlay_soft",
+      "structure": "otamon_selfoverlay_soft.json",
+      "upstream_rank": 9,
+      "status": "enabled"
+    },
+    {
+      "name": "o_ShadowFrame",
+      "version": "0.3",
+      "entrypoint": "o_ShadowFrame.fx",
+      "fingerprint": "6057c006874ffb3d4edee692a16728ea905c3af9e3894e4c1ba8161589fa7e18",
+      "adapter": "otamon_shadowframe",
+      "structure": "otamon_shadowframe.json",
+      "upstream_rank": 81,
+      "status": "enabled"
+    },
+    {
+      "name": "o_ShadowFrame_CC",
+      "version": "0.3",
+      "entrypoint": "o_ShadowFrame_CC.fx",
+      "fingerprint": "ab0678591d81c9c0606036ca78504d1daa4a43bc61da9f3b55f9b75e3260faa4",
+      "adapter": "otamon_shadowframe_cc",
+      "structure": "otamon_shadowframe_cc.json",
+      "upstream_rank": 81,
+      "status": "enabled"
+    },
+    {
+      "name": "o_Afterglow",
+      "version": "0.1",
+      "entrypoint": "o_Afterglow.fx",
+      "fingerprint": "bd64ca6991664fcb8152bb94d812efd972e99c810e69bfcb7ed683618047b235",
+      "adapter": "otamon_afterglow",
+      "structure": "otamon_afterglow.json",
+      "upstream_rank": 91,
+      "status": "enabled",
+      "lookup": {
+        "file": "yuugure.bmp",
+        "sha256": "7ac7a0662197051be6a4c2cfce5834998e04021f72187e51168221fda3153b7c"
+      }
+    },
+    {
+      "name": "o_Yoyami",
+      "version": "0.1",
+      "entrypoint": "o_Yoyami.fx",
+      "fingerprint": "cfbdc7d51bb9b786ab08ade201ce434df8b1af9e8df4c3cf54f847a61630e8c8",
+      "adapter": "otamon_yoyami",
+      "structure": "otamon_yoyami.json",
+      "upstream_rank": 91,
+      "status": "enabled",
+      "lookup": {
+        "file": "yoyami.bmp",
+        "sha256": "e0447ba10fc940cdc734ad86d29607f641249b161567372bddcd56a5b28324b7"
+      }
+    },
+    {
+      "name": "o_Bleach-bypass",
+      "version": "0.3b",
+      "entrypoint": "o_Bleach-bypass/o_Bleach-bypass.fx",
+      "fingerprint": "7c0b3d2aa3c38303f9008dbd832dfcaf1f1215aed8f5e5c6dc928da63761e8f3",
+      "adapter": "otamon_bleach_bypass",
+      "structure": "otamon_bleach_bypass.json",
+      "upstream_rank": 75,
+      "status": "enabled",
+      "lookup": {
+        "file": "o_Bleach-bypass/o_Bleach-bypass.bmp",
+        "sha256": "da3d1db1ab1890c5f3e0585e53ca61ea39f80e1e2f5ef14090eb8c736404f3d7"
+      }
+    },
+    {
+      "name": "o_LikeHDR",
+      "version": "0.3b",
+      "entrypoint": "o_LikeHDR/o_LikeHDR.fx",
+      "fingerprint": "6dcaed570c516e3e8588c123c7c37833f5a089191d1ad1770f2c7e2edcd6ba61",
+      "adapter": "otamon_likehdr",
+      "structure": "otamon_likehdr.json",
+      "upstream_rank": 75,
+      "status": "review"
+    },
+    {
+      "name": "o_SimplePixelBlur",
+      "version": "0.3b",
+      "entrypoint": "o_PixelBlur/o_SimplePixelBlur.fx",
+      "fingerprint": "6046ab98a6b195b4ec8f59e89c82f268fa01aae1f2237b1b334dc8399acd37bf",
+      "adapter": "otamon_simple_pixel_blur",
+      "structure": "otamon_simple_pixel_blur.json",
+      "upstream_rank": 75,
+      "status": "review"
+    },
+    {
+      "name": "o_PixelEdgeBlur",
+      "version": "0.3b",
+      "entrypoint": "o_PixelBlur/o_PixelEdgeBlur.fx",
+      "fingerprint": "b3df126fb294db66b551d1fe61c45d6c7b34184bbfb1f3516ec37aa2b408f9a0",
+      "adapter": "otamon_pixel_edge_blur",
+      "structure": "otamon_pixel_edge_blur.json",
+      "upstream_rank": 75,
+      "status": "review"
+    },
+    {
+      "name": "o_toProcColor",
+      "version": "0.3b",
+      "entrypoint": "o_toProcColor/o_toProcColor.fx",
+      "fingerprint": "eecb102e4a92430f3672692b34fcdbf1c83905d262c3e91faf230d4ce73a67a4",
+      "adapter": "otamon_process_color",
+      "structure": "otamon_process_color.json",
+      "upstream_rank": 75,
+      "status": "review"
+    },
+    {
+      "name": "o_toPaleProcColor",
+      "version": "0.3b",
+      "entrypoint": "o_toProcColor/o_toPaleProcColor.fx",
+      "fingerprint": "8d4a5cc297eb91768f72810fb0feada70c2fb434f460a167b32c656c90a928ba",
+      "adapter": "otamon_pale_process_color",
+      "structure": "otamon_pale_process_color.json",
+      "upstream_rank": 75,
+      "status": "enabled"
+    },
+    {
+      "name": "o_toProfileColor",
+      "version": "0.3b",
+      "entrypoint": "o_toProcColor/o_toProfileColor.fx",
+      "fingerprint": "49cfee2598b9355bb8bfe127be669adb54080b63e70fd546bceb72f998e5340f",
+      "adapter": "otamon_profile_color",
+      "structure": "otamon_profile_color.json",
+      "upstream_rank": 75,
+      "status": "enabled",
+      "lookup": {
+        "file": "o_toProcColor/Profile/JapanColor_Coat.png",
+        "sha256": "cdad7449a9c598068e1d7d2b375c3c0981a42c4caad97e0f474ae977ca86f43f"
+      }
+    }
+  ],
+  "studies": []
+}

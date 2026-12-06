@@ -1,0 +1,1807 @@
+{
+  "schema": 1,
+  "blender": "5.3.0",
+  "build": "02f0899d78e3",
+  "engine": "BLENDER_EEVEE",
+  "stack": [
+    {
+      "name": "o_Tonemap 0.7",
+      "graph": "g0",
+      "render": true,
+      "preview": true
+    }
+  ],
+  "graphs": [
+    {
+      "id": "g0",
+      "name": "o_Tonemap 0.7",
+      "interface": [
+        {
+          "id": "Socket_1",
+          "name": "Image",
+          "direction": "OUTPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_0",
+          "name": "Image",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_2",
+          "name": "Strength",
+          "direction": "INPUT",
+          "type": "NodeSocketFloat",
+          "default": 1.0,
+          "min_value": 0.0,
+          "max_value": 1.0
+        }
+      ],
+      "nodes": [
+        {
+          "id": "n0",
+          "type": "NodeGroupInput",
+          "name": "Group Input",
+          "location": [
+            0.0,
+            80.0
+          ],
+          "inputs": [],
+          "outputs": [
+            {
+              "id": "Socket_0",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Strength",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ]
+        },
+        {
+          "id": "n1",
+          "type": "CompositorNodeGroup",
+          "name": "Group",
+          "location": [
+            264.0,
+            136.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_0",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Strength",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_3",
+              "name": "Lookup",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Socket_1",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "label": "Tonemap Lut",
+          "graph": "g1"
+        },
+        {
+          "id": "n2",
+          "type": "NodeGroupOutput",
+          "name": "Group Output",
+          "location": [
+            528.0,
+            176.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_1",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ],
+          "outputs": []
+        },
+        {
+          "id": "n3",
+          "type": "CompositorNodeImage",
+          "name": "Image",
+          "location": [
+            0.0,
+            -128.0
+          ],
+          "inputs": [],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "label": "Preset lookup",
+          "properties": {
+            "frame_start": 1,
+            "frame_duration": 1,
+            "use_auto_refresh": true
+          },
+          "image": {
+            "name": "Default.bmp",
+            "source": "FILE",
+            "size": [
+              256,
+              1
+            ],
+            "color_space": "Non-Color",
+            "alpha_mode": "CHANNEL_PACKED",
+            "packed": true
+          }
+        }
+      ],
+      "links": [
+        [
+          "n0",
+          "Socket_0",
+          "n1",
+          "Socket_0"
+        ],
+        [
+          "n0",
+          "Socket_2",
+          "n1",
+          "Socket_2"
+        ],
+        [
+          "n3",
+          "Image",
+          "n1",
+          "Socket_3"
+        ],
+        [
+          "n1",
+          "Socket_1",
+          "n2",
+          "Socket_1"
+        ]
+      ]
+    },
+    {
+      "id": "g1",
+      "name": "NineSync Tonemap Lut Core",
+      "interface": [
+        {
+          "id": "Socket_1",
+          "name": "Image",
+          "direction": "OUTPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_0",
+          "name": "Image",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_2",
+          "name": "Strength",
+          "direction": "INPUT",
+          "type": "NodeSocketFloat",
+          "default": 1.0,
+          "min_value": 0.0,
+          "max_value": 1.0
+        },
+        {
+          "id": "Socket_3",
+          "name": "Lookup",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        }
+      ],
+      "nodes": [
+        {
+          "id": "n0",
+          "type": "NodeGroupInput",
+          "name": "Group Input",
+          "location": [
+            0.0,
+            -200.0
+          ],
+          "inputs": [],
+          "outputs": [
+            {
+              "id": "Socket_0",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Strength",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_3",
+              "name": "Lookup",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ]
+        },
+        {
+          "id": "n1",
+          "type": "CompositorNodeGroup",
+          "name": "Group",
+          "location": [
+            264.0,
+            -392.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_0",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Socket_1",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_3",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_4",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_5",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "label": "Prepare Effect Image",
+          "graph": "g2"
+        },
+        {
+          "id": "n2",
+          "type": "ShaderNodeClamp",
+          "name": "Clamp",
+          "location": [
+            552.0,
+            -352.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Min",
+              "name": "Min",
+              "type": "NodeSocketFloat",
+              "default": 0.0
+            },
+            {
+              "id": "Max",
+              "name": "Max",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Result",
+              "name": "Result",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n3",
+          "type": "ShaderNodeClamp",
+          "name": "Clamp.001",
+          "location": [
+            552.0,
+            -640.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Min",
+              "name": "Min",
+              "type": "NodeSocketFloat",
+              "default": 0.0
+            },
+            {
+              "id": "Max",
+              "name": "Max",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Result",
+              "name": "Result",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n4",
+          "type": "ShaderNodeClamp",
+          "name": "Clamp.002",
+          "location": [
+            552.0,
+            -936.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Min",
+              "name": "Min",
+              "type": "NodeSocketFloat",
+              "default": 0.0
+            },
+            {
+              "id": "Max",
+              "name": "Max",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Result",
+              "name": "Result",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n5",
+          "type": "ShaderNodeMath",
+          "name": "Math",
+          "location": [
+            816.0,
+            -288.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Value_001",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.99609375
+            },
+            {
+              "id": "Value_002",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.001953125
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "properties": {
+            "operation": "MULTIPLY_ADD",
+            "use_clamp": false
+          }
+        },
+        {
+          "id": "n6",
+          "type": "ShaderNodeCombineXYZ",
+          "name": "Combine XYZ",
+          "location": [
+            1080.0,
+            -224.0
+          ],
+          "inputs": [
+            {
+              "id": "X",
+              "name": "X",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Y",
+              "name": "Y",
+              "type": "NodeSocketFloat",
+              "default": 0.5
+            },
+            {
+              "id": "Z",
+              "name": "Z",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Vector",
+              "name": "Vector",
+              "type": "NodeSocketVector"
+            }
+          ]
+        },
+        {
+          "id": "n7",
+          "type": "CompositorNodeMapUV",
+          "name": "Map UV",
+          "location": [
+            1344.0,
+            -136.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "UV",
+              "name": "UV",
+              "type": "NodeSocketVector"
+            },
+            {
+              "id": "Interpolation",
+              "name": "Interpolation",
+              "type": "NodeSocketMenu",
+              "default": "Nearest"
+            },
+            {
+              "id": "Extension X",
+              "name": "Extension X",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            },
+            {
+              "id": "Extension Y",
+              "name": "Extension Y",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n8",
+          "type": "CompositorNodeSeparateColor",
+          "name": "Separate Color",
+          "location": [
+            1608.0,
+            -160.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Red",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Green",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Blue",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n9",
+          "type": "ShaderNodeMath",
+          "name": "Math.001",
+          "location": [
+            816.0,
+            -576.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Value_001",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.99609375
+            },
+            {
+              "id": "Value_002",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.001953125
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "properties": {
+            "operation": "MULTIPLY_ADD",
+            "use_clamp": false
+          }
+        },
+        {
+          "id": "n10",
+          "type": "ShaderNodeCombineXYZ",
+          "name": "Combine XYZ.001",
+          "location": [
+            1080.0,
+            -512.0
+          ],
+          "inputs": [
+            {
+              "id": "X",
+              "name": "X",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Y",
+              "name": "Y",
+              "type": "NodeSocketFloat",
+              "default": 0.5
+            },
+            {
+              "id": "Z",
+              "name": "Z",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Vector",
+              "name": "Vector",
+              "type": "NodeSocketVector"
+            }
+          ]
+        },
+        {
+          "id": "n11",
+          "type": "CompositorNodeMapUV",
+          "name": "Map UV.001",
+          "location": [
+            1344.0,
+            -424.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "UV",
+              "name": "UV",
+              "type": "NodeSocketVector"
+            },
+            {
+              "id": "Interpolation",
+              "name": "Interpolation",
+              "type": "NodeSocketMenu",
+              "default": "Nearest"
+            },
+            {
+              "id": "Extension X",
+              "name": "Extension X",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            },
+            {
+              "id": "Extension Y",
+              "name": "Extension Y",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n12",
+          "type": "CompositorNodeSeparateColor",
+          "name": "Separate Color.001",
+          "location": [
+            1608.0,
+            -360.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Red",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Green",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Blue",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n13",
+          "type": "ShaderNodeMath",
+          "name": "Math.002",
+          "location": [
+            816.0,
+            -872.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Value_001",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.99609375
+            },
+            {
+              "id": "Value_002",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.001953125
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "properties": {
+            "operation": "MULTIPLY_ADD",
+            "use_clamp": false
+          }
+        },
+        {
+          "id": "n14",
+          "type": "ShaderNodeCombineXYZ",
+          "name": "Combine XYZ.002",
+          "location": [
+            1080.0,
+            -808.0
+          ],
+          "inputs": [
+            {
+              "id": "X",
+              "name": "X",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Y",
+              "name": "Y",
+              "type": "NodeSocketFloat",
+              "default": 0.5
+            },
+            {
+              "id": "Z",
+              "name": "Z",
+              "type": "NodeSocketFloat",
+              "default": 1.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Vector",
+              "name": "Vector",
+              "type": "NodeSocketVector"
+            }
+          ]
+        },
+        {
+          "id": "n15",
+          "type": "CompositorNodeMapUV",
+          "name": "Map UV.002",
+          "location": [
+            1344.0,
+            -720.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "UV",
+              "name": "UV",
+              "type": "NodeSocketVector"
+            },
+            {
+              "id": "Interpolation",
+              "name": "Interpolation",
+              "type": "NodeSocketMenu",
+              "default": "Nearest"
+            },
+            {
+              "id": "Extension X",
+              "name": "Extension X",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            },
+            {
+              "id": "Extension Y",
+              "name": "Extension Y",
+              "type": "NodeSocketMenu",
+              "default": "Extend"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n16",
+          "type": "CompositorNodeSeparateColor",
+          "name": "Separate Color.002",
+          "location": [
+            1608.0,
+            -560.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Red",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Green",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Blue",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        },
+        {
+          "id": "n17",
+          "type": "CompositorNodeCombineColor",
+          "name": "Combine Color",
+          "location": [
+            1872.0,
+            -272.0
+          ],
+          "inputs": [
+            {
+              "id": "Red",
+              "name": "Red",
+              "type": "NodeSocketFloatFactor"
+            },
+            {
+              "id": "Green",
+              "name": "Green",
+              "type": "NodeSocketFloatFactor"
+            },
+            {
+              "id": "Blue",
+              "name": "Blue",
+              "type": "NodeSocketFloatFactor"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloatFactor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n18",
+          "type": "ShaderNodeMix",
+          "name": "Mix",
+          "location": [
+            2136.0,
+            -128.0
+          ],
+          "inputs": [
+            {
+              "id": "Factor_Float",
+              "name": "Factor",
+              "type": "NodeSocketFloatFactor"
+            },
+            {
+              "id": "A_Color",
+              "name": "A",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "B_Color",
+              "name": "B",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Result_Color",
+              "name": "Result",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "properties": {
+            "data_type": "RGBA",
+            "blend_type": "MIX",
+            "clamp_factor": true,
+            "clamp_result": false
+          }
+        },
+        {
+          "id": "n19",
+          "type": "CompositorNodeConvertColorSpace",
+          "name": "Convert Colorspace",
+          "location": [
+            2400.0,
+            -64.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "properties": {
+            "from_color_space": "sRGB",
+            "to_color_space": "Linear Rec.709"
+          }
+        },
+        {
+          "id": "n20",
+          "type": "CompositorNodePremulKey",
+          "name": "Alpha Convert",
+          "location": [
+            2664.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Type",
+              "name": "Type",
+              "type": "NodeSocketMenu",
+              "default": "To Premultiplied"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n21",
+          "type": "CompositorNodeGroup",
+          "name": "Group.001",
+          "location": [
+            2928.0,
+            80.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_0",
+              "name": "Original",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_1",
+              "name": "Processed",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Amount",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Socket_3",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "label": "Bypass at Zero",
+          "graph": "g3"
+        },
+        {
+          "id": "n22",
+          "type": "NodeGroupOutput",
+          "name": "Group Output",
+          "location": [
+            3192.0,
+            120.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_1",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ],
+          "outputs": []
+        }
+      ],
+      "links": [
+        [
+          "n0",
+          "Socket_0",
+          "n1",
+          "Socket_0"
+        ],
+        [
+          "n1",
+          "Socket_2",
+          "n2",
+          "Value"
+        ],
+        [
+          "n1",
+          "Socket_3",
+          "n3",
+          "Value"
+        ],
+        [
+          "n1",
+          "Socket_4",
+          "n4",
+          "Value"
+        ],
+        [
+          "n2",
+          "Result",
+          "n5",
+          "Value"
+        ],
+        [
+          "n5",
+          "Value",
+          "n6",
+          "X"
+        ],
+        [
+          "n6",
+          "Vector",
+          "n7",
+          "UV"
+        ],
+        [
+          "n0",
+          "Socket_3",
+          "n7",
+          "Image"
+        ],
+        [
+          "n7",
+          "Image",
+          "n8",
+          "Image"
+        ],
+        [
+          "n3",
+          "Result",
+          "n9",
+          "Value"
+        ],
+        [
+          "n9",
+          "Value",
+          "n10",
+          "X"
+        ],
+        [
+          "n10",
+          "Vector",
+          "n11",
+          "UV"
+        ],
+        [
+          "n0",
+          "Socket_3",
+          "n11",
+          "Image"
+        ],
+        [
+          "n11",
+          "Image",
+          "n12",
+          "Image"
+        ],
+        [
+          "n4",
+          "Result",
+          "n13",
+          "Value"
+        ],
+        [
+          "n13",
+          "Value",
+          "n14",
+          "X"
+        ],
+        [
+          "n14",
+          "Vector",
+          "n15",
+          "UV"
+        ],
+        [
+          "n0",
+          "Socket_3",
+          "n15",
+          "Image"
+        ],
+        [
+          "n15",
+          "Image",
+          "n16",
+          "Image"
+        ],
+        [
+          "n8",
+          "Red",
+          "n17",
+          "Red"
+        ],
+        [
+          "n12",
+          "Green",
+          "n17",
+          "Green"
+        ],
+        [
+          "n16",
+          "Blue",
+          "n17",
+          "Blue"
+        ],
+        [
+          "n1",
+          "Socket_5",
+          "n17",
+          "Alpha"
+        ],
+        [
+          "n0",
+          "Socket_2",
+          "n18",
+          "Factor_Float"
+        ],
+        [
+          "n1",
+          "Socket_1",
+          "n18",
+          "A_Color"
+        ],
+        [
+          "n17",
+          "Image",
+          "n18",
+          "B_Color"
+        ],
+        [
+          "n18",
+          "Result_Color",
+          "n19",
+          "Image"
+        ],
+        [
+          "n19",
+          "Image",
+          "n20",
+          "Image"
+        ],
+        [
+          "n0",
+          "Socket_0",
+          "n21",
+          "Socket_0"
+        ],
+        [
+          "n20",
+          "Image",
+          "n21",
+          "Socket_1"
+        ],
+        [
+          "n0",
+          "Socket_2",
+          "n21",
+          "Socket_2"
+        ],
+        [
+          "n21",
+          "Socket_3",
+          "n22",
+          "Socket_1"
+        ]
+      ]
+    },
+    {
+      "id": "g2",
+      "name": "NineSync Prepare Effect Image",
+      "interface": [
+        {
+          "id": "Socket_1",
+          "name": "Image",
+          "direction": "OUTPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_2",
+          "name": "Red",
+          "direction": "OUTPUT",
+          "type": "NodeSocketFloat",
+          "default": 0.0,
+          "min_value": -3.4028234663852886e+38,
+          "max_value": 3.4028234663852886e+38
+        },
+        {
+          "id": "Socket_3",
+          "name": "Green",
+          "direction": "OUTPUT",
+          "type": "NodeSocketFloat",
+          "default": 0.0,
+          "min_value": -3.4028234663852886e+38,
+          "max_value": 3.4028234663852886e+38
+        },
+        {
+          "id": "Socket_4",
+          "name": "Blue",
+          "direction": "OUTPUT",
+          "type": "NodeSocketFloat",
+          "default": 0.0,
+          "min_value": -3.4028234663852886e+38,
+          "max_value": 3.4028234663852886e+38
+        },
+        {
+          "id": "Socket_5",
+          "name": "Alpha",
+          "direction": "OUTPUT",
+          "type": "NodeSocketFloat",
+          "default": 0.0,
+          "min_value": -3.4028234663852886e+38,
+          "max_value": 3.4028234663852886e+38
+        },
+        {
+          "id": "Socket_0",
+          "name": "Image",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        }
+      ],
+      "nodes": [
+        {
+          "id": "n0",
+          "type": "NodeGroupInput",
+          "name": "Group Input",
+          "location": [
+            0.0,
+            0.0
+          ],
+          "inputs": [],
+          "outputs": [
+            {
+              "id": "Socket_0",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ]
+        },
+        {
+          "id": "n1",
+          "type": "NodeGroupOutput",
+          "name": "Group Output",
+          "location": [
+            880.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_1",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_3",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_4",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Socket_5",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ],
+          "outputs": []
+        },
+        {
+          "id": "n2",
+          "type": "CompositorNodePremulKey",
+          "name": "Alpha Convert",
+          "location": [
+            220.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Type",
+              "name": "Type",
+              "type": "NodeSocketMenu",
+              "default": "To Straight"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ]
+        },
+        {
+          "id": "n3",
+          "type": "CompositorNodeConvertColorSpace",
+          "name": "Convert Colorspace",
+          "location": [
+            440.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "properties": {
+            "from_color_space": "Linear Rec.709",
+            "to_color_space": "sRGB"
+          }
+        },
+        {
+          "id": "n4",
+          "type": "CompositorNodeSeparateColor",
+          "name": "Separate Color",
+          "location": [
+            660.0,
+            -220.0
+          ],
+          "inputs": [
+            {
+              "id": "Image",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Red",
+              "name": "Red",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Green",
+              "name": "Green",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Blue",
+              "name": "Blue",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Alpha",
+              "name": "Alpha",
+              "type": "NodeSocketFloat"
+            }
+          ]
+        }
+      ],
+      "links": [
+        [
+          "n0",
+          "Socket_0",
+          "n2",
+          "Image"
+        ],
+        [
+          "n2",
+          "Image",
+          "n3",
+          "Image"
+        ],
+        [
+          "n3",
+          "Image",
+          "n4",
+          "Image"
+        ],
+        [
+          "n3",
+          "Image",
+          "n1",
+          "Socket_1"
+        ],
+        [
+          "n4",
+          "Red",
+          "n1",
+          "Socket_2"
+        ],
+        [
+          "n4",
+          "Green",
+          "n1",
+          "Socket_3"
+        ],
+        [
+          "n4",
+          "Blue",
+          "n1",
+          "Socket_4"
+        ],
+        [
+          "n4",
+          "Alpha",
+          "n1",
+          "Socket_5"
+        ]
+      ]
+    },
+    {
+      "id": "g3",
+      "name": "NineSync Bypass at Zero",
+      "interface": [
+        {
+          "id": "Socket_3",
+          "name": "Image",
+          "direction": "OUTPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_0",
+          "name": "Original",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_1",
+          "name": "Processed",
+          "direction": "INPUT",
+          "type": "NodeSocketColor",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "id": "Socket_2",
+          "name": "Amount",
+          "direction": "INPUT",
+          "type": "NodeSocketFloat",
+          "default": 0.0,
+          "min_value": -3.4028234663852886e+38,
+          "max_value": 3.4028234663852886e+38
+        }
+      ],
+      "nodes": [
+        {
+          "id": "n0",
+          "type": "NodeGroupInput",
+          "name": "Group Input",
+          "location": [
+            0.0,
+            0.0
+          ],
+          "inputs": [],
+          "outputs": [
+            {
+              "id": "Socket_0",
+              "name": "Original",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_1",
+              "name": "Processed",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "Socket_2",
+              "name": "Amount",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ]
+        },
+        {
+          "id": "n1",
+          "type": "NodeGroupOutput",
+          "name": "Group Output",
+          "location": [
+            660.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Socket_3",
+              "name": "Image",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "__extend__",
+              "name": "",
+              "type": "NodeSocketVirtual"
+            }
+          ],
+          "outputs": []
+        },
+        {
+          "id": "n2",
+          "type": "ShaderNodeMath",
+          "name": "Math",
+          "location": [
+            220.0,
+            -220.0
+          ],
+          "inputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            },
+            {
+              "id": "Value_001",
+              "name": "Value",
+              "type": "NodeSocketFloat",
+              "default": 0.0
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Value",
+              "name": "Value",
+              "type": "NodeSocketFloat"
+            }
+          ],
+          "properties": {
+            "operation": "GREATER_THAN",
+            "use_clamp": false
+          }
+        },
+        {
+          "id": "n3",
+          "type": "ShaderNodeMix",
+          "name": "Mix",
+          "location": [
+            440.0,
+            0.0
+          ],
+          "inputs": [
+            {
+              "id": "Factor_Float",
+              "name": "Factor",
+              "type": "NodeSocketFloatFactor"
+            },
+            {
+              "id": "A_Color",
+              "name": "A",
+              "type": "NodeSocketColor"
+            },
+            {
+              "id": "B_Color",
+              "name": "B",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "Result_Color",
+              "name": "Result",
+              "type": "NodeSocketColor"
+            }
+          ],
+          "properties": {
+            "data_type": "RGBA",
+            "blend_type": "MIX",
+            "clamp_factor": true,
+            "clamp_result": false
+          }
+        }
+      ],
+      "links": [
+        [
+          "n0",
+          "Socket_2",
+          "n2",
+          "Value"
+        ],
+        [
+          "n2",
+          "Value",
+          "n3",
+          "Factor_Float"
+        ],
+        [
+          "n0",
+          "Socket_0",
+          "n3",
+          "A_Color"
+        ],
+        [
+          "n0",
+          "Socket_1",
+          "n3",
+          "B_Color"
+        ],
+        [
+          "n3",
+          "Result_Color",
+          "n1",
+          "Socket_3"
+        ]
+      ]
+    }
+  ],
+  "stats": {
+    "nodes": 36,
+    "frame_nodes": 0,
+    "operational_nodes": 36,
+    "links": 49,
+    "node_types": {
+      "CompositorNodeCombineColor": 1,
+      "CompositorNodeConvertColorSpace": 2,
+      "CompositorNodeGroup": 3,
+      "CompositorNodeImage": 1,
+      "CompositorNodeMapUV": 3,
+      "CompositorNodePremulKey": 2,
+      "CompositorNodeSeparateColor": 4,
+      "NodeGroupInput": 4,
+      "NodeGroupOutput": 4,
+      "ShaderNodeClamp": 3,
+      "ShaderNodeCombineXYZ": 3,
+      "ShaderNodeMath": 4,
+      "ShaderNodeMix": 2
+    }
+  }
+}

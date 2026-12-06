@@ -68,7 +68,7 @@ class NineSyncFXSettings(PropertyGroup):
         default=True,
     )
     sphere_maps: BoolProperty(
-        name="Sphere Maps (Experimental)",
+        name="Sphere Maps",
         description="Rebuild .sph/.spa sphere maps from accessory textures with a camera-space normal lookup",
         default=True,
     )

@@ -1439,7 +1439,7 @@ msgstr "アクセサリのテクスチャから、カメラ空間の法線参照
 #. kind: label
 #: ui/properties.py:70
 #, fuzzy
-msgid "Sphere Maps (Experimental)"
+msgid "Sphere Maps"
 msgstr "スフィアマップ（実験的）"
 
 # Machine-drafted pilot; needs review by a native speaker before the fuzzy flag is removed.

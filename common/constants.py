@@ -335,6 +335,8 @@ MME_MANUAL_BONES_PROP = "mme_manual_bones"
 
 
 MME_UNSUPPORTED_PROP = "mme_unsupported"
+ACCESSORY_SOURCE_PROP = "ninesync_accessory_source"
+ACCESSORY_IMPORT_SCALE_PROP = "ninesync_accessory_import_scale"
 
 
 MME_UNSOURCED_PROP = "mme_unsourced"

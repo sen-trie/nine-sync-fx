@@ -1035,7 +1035,7 @@ msgstr ""
 
 #. kind: label
 #: ui/properties.py:70
-msgid "Sphere Maps (Experimental)"
+msgid "Sphere Maps"
 msgstr ""
 
 #. kind: label

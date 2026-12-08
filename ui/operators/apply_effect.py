@@ -35,17 +35,39 @@ def first_sun(scene):
     return next((obj for obj in scene.objects if obj.type == "LIGHT" and obj.data.type == "SUN"), None)
 
 
+def _material_analysis(obj, path, index):
+    material = obj.material_slots[index].material if index < len(obj.material_slots) else None
+    original = material.get(ORIGINAL, material) if material else None
+    mmd = is_mmd_material(original)
+    flags = ({"UseTexture": _source_image(original, None) is not None,
+              "UseSphereMap": has_sphere_map(original), "UseToon": mmd} if original else None)
+    return analyze(path, index, material_flags=flags), mmd
+
+
+def material_camera_inputs(obj, path, slots):
+    inputs = set()
+    for index in slots:
+        facts, mmd = _material_analysis(obj, path, index)
+        if MATERIAL in facts.targets:
+            inputs.update(camera_input for camera_input in facts.camera_inputs
+                          if camera_input != "WORLDVIEWPROJECTION" or mmd)
+    return tuple(sorted(inputs))
+
+
+def material_supports_light_object(obj, path, slots):
+    for index in slots:
+        facts, _mmd = _material_analysis(obj, path, index)
+        if MATERIAL in facts.targets and facts.uses_light_object:
+            return True
+    return False
+
+
 def automatic_destination(obj, path, slots):
     # Choose from the authored passes before confirmation. A compile or
     # controller error after confirmation must not change the destination.
     candidates = []
     for index in slots or [0]:
-        material = obj.material_slots[index].material if index < len(obj.material_slots) else None
-        original = material.get(ORIGINAL, material) if material else None
-        flags = ({"UseTexture": _source_image(original, None) is not None,
-                  "UseSphereMap": has_sphere_map(original), "UseToon": is_mmd_material(original)}
-                 if original else None)
-        facts = analyze(path, index, material_flags=flags)
+        facts, _mmd = _material_analysis(obj, path, index)
         if MATERIAL in facts.targets:
             return MATERIAL
         candidates.append(facts)
@@ -86,9 +108,10 @@ class ModelEffectOptions(EffectSetup):
         if self.target in (AUTO, MATERIAL):
             layout.prop(self, "material_scope", expand=True)
 
-    def apply_material_slots(self, context, obj, path, units, light, slots, bindings=None):
+    def apply_material_slots(self, context, obj, path, units, light, slots, bindings=None, *, created_sun=None):
         failures = {}
         warnings = set()
+        applied_slots = []
         owns_progress = mme_progress_begin(context, f"Applying {Path(path).name}", len(slots))
         try:
             for step, index in enumerate(slots):
@@ -100,6 +123,7 @@ class ModelEffectOptions(EffectSetup):
                                    light=light, force_rebuild=self.force_rebuild,
                                    bindings=bindings)
                     warnings.update(result.warnings)
+                    applied_slots.append(index)
                 except (FxError, OSError, RuntimeError, ValueError) as error:
                     failures.setdefault(str(error), []).append(name)
                 if owns_progress:
@@ -109,11 +133,11 @@ class ModelEffectOptions(EffectSetup):
                 mme_progress_end()
         for warning in sorted(warnings):
             self.report({"WARNING"}, warning)
-        successes = len(slots) - sum(map(len, failures.values()))
+        successes = len(applied_slots)
         if successes:
             from ..panels.fx_materials import configure_shared_passes
 
-            configure_shared_passes(obj, context)
+            configure_shared_passes(obj, context, created_sun=created_sun, applied_slots=applied_slots)
         for error, names in failures.items():
             affected = names[0] if len(names) == 1 else f"{len(names)} material slots"
             self.report({"WARNING" if successes else "ERROR"}, f"{affected}: {error}")
@@ -125,7 +149,7 @@ class ModelEffectOptions(EffectSetup):
             return [index for index, slot in enumerate(obj.material_slots) if slot.material]
         return [obj.active_material_index if self.slot == -1 else self.slot]
 
-    def apply_effect(self, context, obj, path, units, destination=None, bindings=None):
+    def apply_effect(self, context, obj, path, units, destination=None, bindings=None, *, light_object=None):
         slot = (obj.active_material_index if obj else 0) if self.slot == -1 else self.slot
         destination = destination or (MATERIAL if self.target == AUTO else self.target)
         bindings = {**self.controller_objects(context.scene), **(bindings or {})} or None
@@ -135,22 +159,27 @@ class ModelEffectOptions(EffectSetup):
                                 destination=destination if destination in (MATERIAL, DEFORM) else None)
                 targets = facts.targets
                 found = "Candidates: " + ", ".join(targets) if targets else "No supported FX destination"
+                if not context.scene.camera and destination == MATERIAL:
+                    camera_inputs = material_camera_inputs(obj, path, self.selected_slots(obj))
+                    if camera_inputs:
+                        found += " | Active scene camera may be required: " + ", ".join(camera_inputs)
                 if facts.controller_refs:
                     found += " | Controllers " + ", ".join(f"{name} / {item}" for _, name, item, _ in facts.controller_refs)
                 self.report({"INFO"}, " | ".join((found, *facts.problems)))
                 return {"CANCELLED"}
             if destination != MATERIAL:
                 require_live_effect(path)
-            light = context.scene.objects.get(self.light)
+            light = light_object or context.scene.objects.get(self.light)
             if self.light and light is None:
                 raise FxUnsupported(f"Light direction source {self.light!r} is outside this scene.")
-            if not self.light:
+            if light is None:
                 light = first_sun(context.scene)
             if obj is not None and destination == MATERIAL:
                 slots = self.selected_slots(obj)
                 if not slots:
                     raise FxUnsupported("The object has no materials to apply this effect to.")
-                return self.apply_material_slots(context, obj, path, units, light, slots, bindings)
+                return self.apply_material_slots(context, obj, path, units, light, slots, bindings,
+                                                 created_sun=light_object)
             result = apply(obj, path, destination, scene=context.scene, slot=slot, units=units,
                            light=light, force_rebuild=self.force_rebuild,
                            bindings=bindings)
@@ -165,7 +194,7 @@ class ModelEffectOptions(EffectSetup):
 
 class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, ImportHelper, _EffectMesh):
     bl_idname = "ninesync_fx.apply_effect"
-    bl_label = "Apply Effect (.fx)"
+    bl_label = "Apply Effect to Selected Mesh"
     bl_description = "Apply an MME effect to the selected mesh"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -176,10 +205,15 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     units: FloatProperty(name="Scale", default=0.08, min=0.000001, precision=4)
     create_sun: BoolProperty(name="Create Sun", description="Add a Sun for this effect if the scene has none",
                              default=True, options={"SKIP_SAVE"})
+    create_material_sun: BoolProperty(name="Create and Bind Sun",
+                                      description="Add a new Sun and bind it as this material effect's MMD light source",
+                                      options={"SKIP_SAVE"})
+    material_light_available: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_destination: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_object: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slot: IntProperty(options={"HIDDEN", "SKIP_SAVE"}, default=-1)
     needs_sun: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    camera_notice: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         if not self.properties.is_property_set("units"):
@@ -197,6 +231,13 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             elif destination == DEFORM:
                 self.layout.label(text=f"{path} will add mesh deformation.")
             self.layout.label(text=self.confirmed_object, icon="OBJECT_DATA")
+            if self.camera_notice and context.scene.camera is None:
+                notice = self.layout.column(align=True)
+                notice.alert = True
+                notice.label(text="This effect reads scene camera inputs.", icon="ERROR")
+                notice.label(text="Set the active camera in Scene Properties before applying.")
+            if destination == MATERIAL and self.material_light_available:
+                self.layout.prop(self, "create_material_sun")
             if self.needs_sun and not self.light and first_sun(context.scene) is None:
                 self.layout.prop(self, "create_sun")
             self.draw_setup(self.layout, context.scene)
@@ -208,6 +249,9 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
         obj = context.object
         path = bpy.path.abspath(self.filepath)
         confirmed = bool(self.confirmed_destination)
+        if confirmed and self.file_confirmation_pending():
+            return self.invoke_file_confirmation(context, title="Apply MME Effect",
+                                                 confirm_text="Apply Effect", width=480, from_browser=False)
         try:
             if confirmed:
                 if obj.name != self.confirmed_object or (self.confirmed_slot >= 0
@@ -217,27 +261,33 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.confirmed_destination = ""
             else:
                 destination = self.target
-                if not self.preview:
-                    if destination == AUTO:
-                        destination = automatic_destination(obj, path, self.selected_slots(obj))
-                if not bpy.app.background and not self.preview:
-                    self.prepare_effect_setup(context, path)
-                    self.needs_sun = requires_sun(path, destination)
-                    self.confirmed_destination = destination
-                    self.confirmed_object = obj.name
-                    self.confirmed_slot = obj.active_material_index if self.material_scope == "ACTIVE" else -1
-                    return context.window_manager.invoke_props_dialog(self, title="Apply MME Effect",
-                                                                      confirm_text="Apply Effect", width=480)
+                if not self.preview and destination == AUTO:
+                    destination = automatic_destination(obj, path, self.selected_slots(obj))
+            show_confirmation = not confirmed and not bpy.app.background and not self.preview
+            slots = self.selected_slots(obj) if destination == MATERIAL else ()
+            material_light = (
+                destination == MATERIAL and not self.preview and not self.light
+                and (show_confirmation or self.create_material_sun) and material_supports_light_object(obj, path, slots)
+            )
+            if show_confirmation:
+                self.material_light_available = material_light
+                self.camera_notice = not context.scene.camera and bool(material_camera_inputs(obj, path, slots))
+                self.prepare_effect_setup(context, path)
+                self.needs_sun = requires_sun(path, destination)
+                self.confirmed_destination = destination
+                self.confirmed_object = obj.name
+                self.confirmed_slot = obj.active_material_index if self.material_scope == "ACTIVE" else -1
+                return self.invoke_file_confirmation(context, title="Apply MME Effect",
+                                                     confirm_text="Apply Effect", width=480)
         except (FxError, OSError, RuntimeError, ValueError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        required = self.needs_sun
-        needs_sun = confirmed and required and not self.light and first_sun(context.scene) is None
-        if not needs_sun:
-            return self.apply_effect(context, obj, path, self.units, destination=destination)
-        if not self.create_sun:
+        needs_sun = confirmed and self.needs_sun and not self.light and first_sun(context.scene) is None
+        if needs_sun and not self.create_sun:
             self.report({"ERROR"}, "This shader requires a Sun for its vertex deformation.")
             return {"CANCELLED"}
+        if not (needs_sun or (material_light and self.create_material_sun)):
+            return self.apply_effect(context, obj, path, self.units, destination=destination)
 
         data = bpy.data.lights.new("MME Sun", "SUN")
         sun = bpy.data.objects.new("MME Sun", data)
@@ -246,7 +296,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             context.scene.collection.objects.link(sun)
             sun.rotation_euler = Vector(DEFAULT_LIGHT_DIRECTION).to_track_quat("-Z", "Y").to_euler()
             context.view_layer.update()
-            result = self.apply_effect(context, obj, path, self.units, destination=destination)
+            result = self.apply_effect(context, obj, path, self.units, destination=destination, light_object=sun)
             return result
         finally:
             if "FINISHED" not in result:

@@ -18,6 +18,13 @@ from ..common.log import log
 from ..common.state import _mme_core
 
 
+_WORKSPACE_OVERVIEWS = {
+    "Shader Nodes": "FX Shader Groups",
+    "Geometry Nodes": "FX Geometry Groups",
+    "Compositor": "FX Compositor Groups",
+}
+
+
 def mme_bundled_path():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", MME_CORE_FILE)
 
@@ -63,8 +70,11 @@ class MmeLibraryBusy(OSError):
 
 
 class MmeLibraryInfo:
-    def __init__(self, names):
+    def __init__(self, names, workspaces=(), compositor_assets=(), compositor_revisions=()):
         self.names = names
+        self.workspaces = frozenset(workspaces)
+        self.compositor_assets = dict(compositor_assets)
+        self.compositor_revisions = dict(compositor_revisions)
         self.versions = {v for v in (mme_key_version(k) for k in names.values()) if v is not None}
         self.version = max(self.versions) if self.versions else None
 
@@ -81,14 +91,21 @@ def mme_library_read(path):
         with bpy.data.temp_data() as temp:
             with temp.libraries.load(path, link=False) as (source, target):
                 target.node_groups = list(source.node_groups)
+                workspaces = list(source.workspaces)
             names = {}
+            compositor_assets = {}
+            compositor_revisions = {}
             for group in temp.node_groups:
                 names[group.name] = group.get(MME_KEY_PROP)
+                if group.bl_idname == "CompositorNodeTree" and group.asset_data:
+                    asset_key = group.get("ninesync_specialized_asset") or group.name
+                    compositor_assets[asset_key] = group.name
+                    compositor_revisions[asset_key] = group.get("ninesync_asset_revision", 0)
                 for node in group.nodes:
-                    if node.bl_idname in ("GeometryNodeGroup", "ShaderNodeGroup") and node.node_tree is None:
+                    if node.type == "GROUP" and node.node_tree is None:
                         log.warning("%s: group %s has a broken nested group", path, group.name)
                         return None
-            return MmeLibraryInfo(names)
+            return MmeLibraryInfo(names, workspaces, compositor_assets, compositor_revisions)
     except (OSError, RuntimeError, ReferenceError) as error:
         log.warning("%s could not be read: %s", path, error)
         return None
@@ -103,7 +120,11 @@ def mme_library_action(bundled, user):
         return "replace"
     if bundled.version < user.version:
         return "keep"
-    if bundled.keys(bundled.version) - user.keys(bundled.version):
+    if (bundled.keys(bundled.version) - user.keys(bundled.version)
+            or bundled.compositor_assets.items() - user.compositor_assets.items()
+            or any(revision > user.compositor_revisions.get(key, 0)
+                   for key, revision in bundled.compositor_revisions.items())
+            or bundled.workspaces - user.workspaces):
         return "merge"
     return "keep"
 
@@ -157,7 +178,7 @@ def mme_group_closure(groups):
             continue
         found.add(group)
         for node in group.nodes:
-            if node.bl_idname in ("GeometryNodeGroup", "ShaderNodeGroup") and node.node_tree is not None:
+            if node.type == "GROUP" and node.node_tree is not None:
                 pending.append(node.node_tree)
     return found
 
@@ -178,9 +199,16 @@ def mme_wanted_names(info, version, skip=()):
 
 
 def mme_load_groups(path, names):
+    return mme_load_library(path, names, ())[0]
+
+
+def mme_load_library(path, names, workspaces):
     with bpy.data.libraries.load(path, link=False) as (_source, target):
         target.node_groups = sorted(names)
-    return [g for g in target.node_groups if g is not None]
+        if workspaces:
+            target.workspaces = sorted(workspaces)
+    return ([g for g in target.node_groups if g is not None],
+            [w for w in target.workspaces if w is not None])
 
 
 # Writes first's current-version groups plus second's groups with new keys. The key decides identity, so first
@@ -194,19 +222,36 @@ def mme_merge_files(first, second, version, out):
     info_b = mme_library_read(second) if second else None
     wanted_a = mme_wanted_names(info_a, version)
     wanted_b = mme_wanted_names(info_b, version, wanted_a) if info_b is not None else {}
+    assets_a = set(info_a.compositor_assets.values())
+    assets_b = (
+        {name for key, name in info_b.compositor_assets.items() if key not in info_a.compositor_assets}
+        if info_b is not None else set()
+    )
+    workspaces_a = info_a.workspaces
+    workspaces_b = info_b.workspaces if info_b is not None and not workspaces_a else set()
+    overviews_a = {_WORKSPACE_OVERVIEWS.get(name) for name in workspaces_a} & info_a.names.keys()
+    overviews_b = (
+        {_WORKSPACE_OVERVIEWS.get(name) for name in workspaces_b} & info_b.names.keys() if workspaces_b else set()
+    )
     colliding = set(info_a.names) | (set(info_b.names) if info_b is not None else set())
     colliding |= {mme_plain_name(n) for n in colliding}
     aside = []
     for group in bpy.data.node_groups:
         if group.name in colliding:
             aside.append((group, group.name))
+    for workspace in bpy.data.workspaces:
+        if workspace.name in (workspaces_a or workspaces_b):
+            aside.append((workspace, workspace.name))
     before = set(bpy.data.node_groups)
+    before_layouts = set(bpy.data.workspaces) | set(bpy.data.screens)
     try:
-        for index, (group, _name) in enumerate(aside):
-            group.name = "MME aside %d" % index
-        loaded = mme_load_groups(first, wanted_a.values())
-        if wanted_b:
-            loaded += mme_load_groups(second, wanted_b.values())
+        for index, (block, _name) in enumerate(aside):
+            block.name = "MME aside %d" % index
+        loaded, layouts = mme_load_library(first, set(wanted_a.values()) | assets_a | overviews_a, workspaces_a)
+        if wanted_b or assets_b or workspaces_b:
+            groups, workspaces = mme_load_library(second, set(wanted_b.values()) | assets_b | overviews_b, workspaces_b)
+            loaded.extend(groups)
+            layouts.extend(workspaces)
         survivors = {}
         fresh = [g for g in bpy.data.node_groups if g not in before]
         fresh.sort(key=lambda g: (g not in loaded, loaded.index(g) if g in loaded else 0, g.name))
@@ -220,7 +265,19 @@ def mme_merge_files(first, second, version, out):
             else:
                 group.user_remap(kept)
         current = [g for key, g in survivors.items() if mme_key_version(key) == version]
-        blocks = mme_group_closure(current)
+        assets = [g for g in loaded if g.bl_idname == "CompositorNodeTree" and g.asset_data]
+        overviews = {g.name: g for g in loaded if g.name in overviews_a | overviews_b}
+        for workspace in layouts:
+            overview = overviews.get(_WORKSPACE_OVERVIEWS.get(workspace.name))
+            if overview is None:
+                continue
+            for screen in workspace.screens:
+                for area in screen.areas:
+                    if area.type == "NODE_EDITOR":
+                        space = area.spaces.active
+                        space.pin = True
+                        space.path.start(overview)
+        blocks = mme_group_closure(current + assets + list(overviews.values()))
         for group in sorted(blocks, key=lambda g: g.name):
             plain = mme_plain_name(group.name)
             holder = bpy.data.node_groups.get(plain)
@@ -228,14 +285,19 @@ def mme_merge_files(first, second, version, out):
                 if holder is not None:
                     holder.name = plain + " (dropped)"
                 group.name = plain
-        bpy.data.libraries.write(out, blocks, fake_user=True, compress=True)
+        bpy.data.libraries.write(out, blocks | set(layouts), fake_user=True, compress=True)
+        if layouts or assets:
+            result = mme_library_read(out)
+            if (result is None or (assets_a | assets_b) - set(result.compositor_assets.values())
+                    or (workspaces_a or workspaces_b) - result.workspaces):
+                raise OSError("the new %s lost compositor assets or workspaces" % MME_CORE_FILE)
         return len(current)
     finally:
-        spent = [g for g in bpy.data.node_groups if g not in before]
+        spent = (set(bpy.data.node_groups) - before) | ((set(bpy.data.workspaces) | set(bpy.data.screens)) - before_layouts)
         if spent:
             bpy.data.batch_remove(spent)
-        for group, name in aside:
-            group.name = name
+        for block, name in aside:
+            block.name = name
 
 
 # A finished file must hold every key it promised, at the expected version, with nested groups intact.

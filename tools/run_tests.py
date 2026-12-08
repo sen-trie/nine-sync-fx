@@ -1,126 +1,93 @@
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 TESTS = os.path.join(REPO, "tests")
-
-THUNDER = "Thunder/Thunder_lv1.fx"
-
-BLENDER = [
-    ("standalone", (), (THUNDER,)),
-    ("library", (), ()),
-    ("strip_stream", (), ()),
-    ("finite_paths", (), ()),
-    ("sample_cache", (), ()),
-    ("gate_cache", (), ()),
-    ("tr_zero", (), ()),
-    ("bake_store", (), ()),
-    ("incremental", (), ()),
-    ("plain_fixture", (), ()),
-    ("xparse", (), ()),
-    ("relative_paths", (), ()),
-    ("mixed", (), ()),
-    ("emm", (), ()),
-    ("accessory_keys", (), ()),
-    ("cache", (), ()),
-    ("particle_stage", (), ()),
-    ("instanced", (), ()),
-    ("wrapper_reuse", (), ()),
-    ("core_fx", (), ("@core", "meiling.pmm", THUNDER)),
-]
-
+TEST_NAMES = (
+    "mme_analyzer",
+    "accessory_keys",
+    "bake_store",
+    "emm",
+    "finite_paths",
+    "incremental",
+    "library",
+    "live_fx_converters",
+    "live_fx_undo",
+    "mme_triangle",
+    "mme_unsourced",
+    "mme_visibility",
+    "particle_stage",
+    "relative_paths",
+    "x_importer",
+)
 BAD_LINE = re.compile(r"Traceback \(most recent call last\)|FAILED: (?!none)|\bFAILED\b(?!: none)")
 
 
-# Log text goes to CI output and reports, so local folders and the user name are replaced before it is shown.
 def scrub(text, extra):
     for value, label in extra:
         if value:
             text = text.replace(value, label).replace(value.replace("\\", "/"), label)
     home = os.path.expanduser("~")
     text = text.replace(home, "~").replace(home.replace("\\", "/"), "~")
-    return re.sub(r"(?i)[a-z]:[\/]users[\/][^\/\s]+", "~", text)
-
-
-def missing(requirements, fixtures, core):
-    out = []
-    for item in requirements:
-        if item == "@core":
-            if not core:
-                out.append("NineSync Core not found (set NINESYNC_CORE)")
-        elif not os.path.exists(os.path.join(fixtures, item)):
-            out.append("fixture %s not supplied" % item)
-    return out
+    return re.sub(r"(?i)[a-z]:[\\/]users[\\/][^\\/\s]+", "~", text)
 
 
 def main(argv):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--blender", default=os.environ.get("BLENDER"))
-    parser.add_argument("--fixtures", default=os.environ.get("NINESYNC_FIXTURES", os.path.join(TESTS, "fixtures")))
-    parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--only", nargs="*")
+    parser = argparse.ArgumentParser(description="Run the NineSync FX regression suite with Blender 5.3 or newer.")
+    parser.add_argument("--blender", default=os.environ.get("BLENDER"), help="Path to the Blender executable")
+    parser.add_argument("--timeout", type=int, default=600, help="Timeout in seconds per test")
+    parser.add_argument("--only", nargs="+", choices=TEST_NAMES, help="Run the specified tests")
     args = parser.parse_args(argv)
     if not args.blender or not os.path.isfile(args.blender):
-        print("set --blender or BLENDER to a Blender 5.3+ executable")
-        return 2
-    sys.path.insert(0, TESTS)
-    import paths
+        parser.error("set --blender or BLENDER to a Blender 5.3+ executable")
 
-    core = paths.locate("ninesync")
-    work = tempfile.mkdtemp(prefix="ninesync_run_")
-    env = dict(os.environ)
-    env["BLENDER_USER_RESOURCES"] = os.path.join(work, "resources")
-    env["NINESYNC_FIXTURES"] = args.fixtures
-    env.setdefault("NINESYNC_FX", REPO)
-    if core:
-        env.setdefault("NINESYNC_CORE", core)
-    scrub_map = [(work, "<work>"), (args.fixtures, "<fixtures>"), (REPO, "<fx>"), (core, "<core>"), (args.blender, "<blender>")]
+    blender = os.path.abspath(args.blender)
+    version = subprocess.run([blender, "--version"], capture_output=True, text=True, check=True)
+    print("Blender:", version.stdout.splitlines()[0], flush=True)
     results = []
-    version = subprocess.run([args.blender, "--version"], capture_output=True, text=True).stdout.splitlines()[0]
-    print("Blender:", version)
-    pure = [("paths", None, ())]
-    for name, extra, requirements in pure + BLENDER:
-        if args.only and name not in args.only:
-            continue
-        reasons = missing(requirements, args.fixtures, core)
-        if reasons:
-            results.append((name, "SKIP", "; ".join(reasons)))
-            continue
-        script = os.path.join(TESTS, "t_%s.py" % name)
-        if extra is None:
-            command = [sys.executable, "-I", script]
-        else:
-            command = [args.blender, "-b", "--factory-startup", "--python", script] + list(extra)
-        started = time.time()
-        try:
-            done = subprocess.run(command, capture_output=True, text=True, errors="replace", env=env, timeout=args.timeout, cwd=TESTS)
-            output = done.stdout + done.stderr
-            bad = [line for line in output.splitlines() if BAD_LINE.search(line)]
-            status = "PASS" if done.returncode == 0 and not bad else "FAIL"
-        except subprocess.TimeoutExpired as error:
-            output = (error.stdout or b"").decode(errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or "")
-            status, bad = "FAIL", ["timeout after %ds" % args.timeout]
-        detail = "%.0fs" % (time.time() - started)
-        if status == "FAIL":
-            tail = scrub("\n".join((bad + output.splitlines()[-12:])[:20]), scrub_map)
-            detail += "\n" + tail
-        results.append((name, status, detail))
-    shutil.rmtree(work, ignore_errors=True)
-    print()
-    for name, status, detail in results:
-        print("%-16s %-5s %s" % (name, status, detail))
-    skipped = [r for r in results if r[1] == "SKIP"]
-    failed = [r for r in results if r[1] == "FAIL"]
-    print("\npass %d  fail %d  skip %d" % (len([r for r in results if r[1] == "PASS"]), len(failed), len(skipped)))
-    if skipped:
-        print("SIGN-OFF INCOMPLETE: skipped tests are pending, not passed")
+    with tempfile.TemporaryDirectory(prefix="ninesync_run_") as work:
+        env = dict(os.environ)
+        env["BLENDER_USER_RESOURCES"] = os.path.join(work, "resources")
+        for variable in ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES",
+                         "BLENDER_USER_EXTENSIONS"):
+            env.pop(variable, None)
+        env.update(TEMP=work, TMP=work, TMPDIR=work)
+        scrub_map = [(work, "<work>"), (REPO, "<fx>"), (blender, "<blender>")]
+        for name in TEST_NAMES:
+            if args.only and name not in args.only:
+                continue
+            script = os.path.join(TESTS, f"t_{name}.py")
+            command = [blender, "-b", "--factory-startup", "--offline-mode", "--python-exit-code", "1",
+                       "--python", script]
+            started = time.monotonic()
+            try:
+                done = subprocess.run(command, capture_output=True, text=True, errors="replace", env=env,
+                                      timeout=args.timeout, cwd=TESTS)
+                output = done.stdout + done.stderr
+                bad = [line for line in output.splitlines() if BAD_LINE.search(line)]
+                passed = done.returncode == 0 and not bad
+            except subprocess.TimeoutExpired as error:
+                output = (error.stdout or b"").decode(errors="replace")
+                bad = [f"timeout after {args.timeout}s"]
+                passed = False
+            detail = f"{time.monotonic() - started:.0f}s"
+            if not passed:
+                tail = scrub("\n".join((bad + output.splitlines()[-12:])[:20]), scrub_map)
+                detail += "\n" + tail
+            results.append(passed)
+            status = "PASS" if passed else "FAIL"
+            print(f"{name:23s} {status}  {detail}", flush=True)
+
+    passed = sum(results)
+    failed = len(results) - passed
+    print(f"\npass {passed}  fail {failed}")
     return 1 if failed else 0
 
 

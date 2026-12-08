@@ -1,5 +1,6 @@
 ﻿"""Read-only effect discovery and setup shared by the two import dialogs."""
 from pathlib import Path
+from time import monotonic
 
 import bpy
 from bpy.props import CollectionProperty, StringProperty
@@ -79,6 +80,25 @@ TRANSIENT = {"HIDDEN", "SKIP_SAVE"}
 
 class EffectSetup:
     setup_bindings: CollectionProperty(type=NineSyncFXSetupBinding, options=TRANSIENT)
+
+    def file_confirmation_pending(self):
+        return monotonic() < getattr(self, "_file_confirmation_deadline", 0.0)
+
+    def invoke_file_confirmation(self, context, *, title, confirm_text, width, from_browser=True):
+        window = context.window
+        if from_browser:
+            delay = context.preferences.inputs.mouse_double_click_time / 1000.0
+            self._file_confirmation_deadline = monotonic() + delay
+        # Blender anchors property dialogs to the cursor. Position the dialog
+        # independently of the chosen file and leave the pointer above the buttons.
+        x, y = window.width // 2, window.height * 2 // 3
+        window.cursor_warp(x, y)
+        result = context.window_manager.invoke_props_dialog(
+            self, title=title, confirm_text=confirm_text, width=width, cancel_default=True,
+        )
+        safe_y = min(window.height - 1, y + round(42 * context.preferences.system.ui_scale))
+        window.cursor_warp(x, safe_y)
+        return result
 
     def prepare_effect_setup(self, context, path, excluded=()):
         self.setup_bindings.clear()

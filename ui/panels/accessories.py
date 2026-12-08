@@ -35,11 +35,8 @@ class NINESYNC_FX_PT_accessories(Panel):
             tools = layout.row(align=True)
             tools.operator("ninesync_fx.clean", icon="TRASH")
             tools.operator("ninesync_fx.copy_report", icon="COPYDOWN")
-        col = layout.column()
-        col.use_property_split = True
-        col.use_property_decorate = False
-        col.prop(settings, "sync_accessories")
-        col.prop(settings, "sphere_maps")
+        layout.prop(settings, "sync_accessories")
+        layout.prop(settings, "sphere_maps")
         armature = first_armature(settings)
         if not len(settings.accessories):
             return

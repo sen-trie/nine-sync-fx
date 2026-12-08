@@ -1,9 +1,9 @@
 """Headless integration and evidence for live material and deformation destinations."""
 
 import argparse
-import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import bpy
@@ -12,13 +12,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paths
 
-os.environ.setdefault("NINESYNC_FX", str(Path(__file__).resolve().parents[1]))
-paths.prepare("ninesync_fx")
+paths.prepare()
 
 from ninesync_fx.fx.errors import FxError
 from ninesync_fx.fx.loader import fx_parse_file
 from ninesync_fx.runtime.live_fx.analysis import analyze
 from ninesync_fx.runtime.live_fx.targets import DEFORM, MATERIAL, apply, inspect_bindings, remove, retarget
+from ninesync_fx.ui.operators.apply_effect import material_camera_inputs
 
 
 FIX = Path(__file__).resolve().parent / "fixtures"
@@ -227,18 +227,7 @@ def elapsed(action, repeats):
     return 1000 * (perf_counter() - start) / repeats
 
 
-def test_pack(obj, path, light):
-    if not path:
-        print("SKIP CORPUS MMDShaderTemplate path not supplied")
-        return
-    analysis = analyze(path, subset=0)
-    signature = owned_counts()
-    message = reject(lambda: apply(obj, path, MATERIAL, slot=0, light=light), "TEXCOORD1")
-    assert owned_counts() == signature
-    print("CORPUS", path.name, analysis.targets, analysis.problems, message)
-
-
-def run(output, corpus):
+def run(output):
     output.mkdir(parents=True, exist_ok=True)
     scene = set_scene()
     bpy.context.preferences.filepaths.save_version = 0
@@ -267,7 +256,22 @@ def run(output, corpus):
     assert {ref[1] for ref in analyze(WAVE).controller_refs} == {"MME Control", "Demo Rig", "(self)"}
     passed("A-01", "Parsed subset, existing-mesh output, controller annotations, accessory pair and screen requirements.")
 
-    test_pack(obj, corpus, light)
+    camera_fx = output / "camera-material.fx"
+    camera_fx.write_text(TOON.read_text().replace(
+        "float4 ModelDiffuse", 'float3 CameraPosition : POSITION < string Object = "Camera"; >;\nfloat4 ModelDiffuse',
+    ).replace("base.rgb * (band", "base.rgb * CameraPosition.x * (band"))
+    assert material_camera_inputs(obj, camera_fx, [1]) == ("POSITION",)
+    assert material_camera_inputs(obj, TOON, [1]) == ()
+    camera, scene.camera = scene.camera, None
+    signature = owned_counts()
+    try:
+        for interpolate, semantic in ((False, "POSITION"), (True, "WORLDVIEWPROJECTION")):
+            reject(lambda: apply(obj, camera_fx, MATERIAL, slot=1, light=light, interpolate_vertices=interpolate),
+                   f"requires an active scene camera for {semantic}")
+            assert owned_counts() == signature
+    finally:
+        scene.camera = camera
+
     count = owned_counts()
     start = perf_counter()
     result = apply(obj, TOON, MATERIAL, slot=1, light=light)
@@ -481,7 +485,10 @@ def run(output, corpus):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--corpus", type=Path)
-    options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    run(options.output.resolve(), options.corpus)
+    parser.add_argument("--output", type=Path)
+    options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
+    if options.output:
+        run(options.output.resolve())
+    else:
+        with TemporaryDirectory(prefix="ninesync_live_fx_") as directory:
+            run(Path(directory))

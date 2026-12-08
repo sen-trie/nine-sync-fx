@@ -1,10 +1,8 @@
 import importlib.util, sys, os, time, json, logging
 import bpy, numpy as np
 import paths
-paths.prepare("ninesync_fx")
-FIX = paths.fixtures()
-os.makedirs(FIX + "/out", exist_ok=True)
-pkg = importlib.import_module("ninesync_fx")
+pkg = paths.prepare()
+FIX = paths.FIXTURES
 def package_modules():
     prefix = pkg.__name__ + "."
     return [m for n, m in list(sys.modules.items()) if n.startswith(prefix) and m is not None and not n.endswith(".i18n.translations")] + [pkg]
@@ -30,35 +28,16 @@ class Proxy:
 
 
 mb = Proxy()
-if hasattr(mb, "MIN_BLENDER"):
-    mb.MIN_BLENDER = (5, 2, 0)
 logging.basicConfig(level=logging.INFO, format="%(message)s")
-import shim52; shim52.install(mb)
 import tempfile
 _library_folder = tempfile.mkdtemp(prefix="ninesync_user_")
 mb.mme_user_folder = lambda: _library_folder
 mb.register()
 bpy.context.scene.cycles.transparent_max_bounces = 128
-FX = (FIX + "/Thunder/Thunder_lv1.fx")
-XP = (FIX + "/Thunder/Thunder_lv1.x")
 
 class Key:
     def __init__(self, frame, opacity=1.0, scale=1.0):
         self.frame = frame; self.opacity = opacity; self.scale = scale; self.visible = True
-class Acc:
-    def __init__(self):
-        self.name = "Thunder_lv1"; self.keys = [Key(0)]; self.path = XP; self.index = 0
-
-def all_trees(group, seen=None):
-    seen = [] if seen is None else seen
-    if group in seen:
-        return seen
-    seen.append(group)
-    for node in group.nodes:
-        if node.bl_idname == "GeometryNodeGroup" and node.node_tree is not None:
-            all_trees(node.node_tree, seen)
-    return seen
-
 def setup_scene():
     scene = bpy.context.scene
     for o in list(bpy.data.objects):

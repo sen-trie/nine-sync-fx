@@ -5,7 +5,5 @@ tests/fixtures/out/
 !/debug-src/scene-rendering/
 
 # Local handoff and planning notes
-/AGENT_HANDOFF.md
-/EXPERIMENT_PLAN.md
-/GENERAL_CONVERTER_PROGRESS.md
 /.*-local/
+/docs/*

@@ -21,9 +21,8 @@ from ...nodes.socket import MmeSock
 from .node_math import resolved_intrinsic, resolved_math, surface_group
 from .node_library import call
 from .analysis import DEFORM
-from .scene_lighting import SCENE_SURFACE, accumulate, light_inputs, supported as scene_lighting_supported, toon_light
 from .scene_inputs import (
-    LIGHT_AUTO, LIGHT_TRANSFORM, camera_projection, light_direction_source, shader_light_direction,
+    LIGHT_AUTO, LIGHT_TRANSFORM, SceneCameraRequired, camera_projection, light_direction_source,
     view_matrix, world_matrix, world_position,
 )
 from .controllers import AXES, CONTROL_DATA, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource, DriverExpression, resolve, wire, wire_time
@@ -133,6 +132,7 @@ class ModelInputs:
         self.vertex_parameters = {}
         self.recover_position = False
         self.projection_roots = set()
+        self.projection_camera_error = None
 
     def driven(self, label, source):
         node = self.backend.new("ShaderNodeValue")
@@ -179,13 +179,16 @@ class ModelInputs:
             t = fx_resolve_type(g.type, self.program)
             if not fx_is_numeric(t) or g.array is not None:
                 raise
-            return self.unavailable_value(t, f"global {g.name}: {error}")
+            camera_error = error if isinstance(error, SceneCameraRequired) else None
+            if camera_error and camera_error.semantic == "WORLDVIEWPROJECTION":
+                self.projection_camera_error = camera_error
+            return self.unavailable_value(t, f"global {g.name}: {error}", camera_error)
 
-    def unavailable_value(self, t, description):
+    def unavailable_value(self, t, description, camera_error=None):
         values = []
         for component in range(fx_count(t[1])):
             key = f"Unavailable {description}.{component}"
-            self.unavailable[key] = description
+            self.unavailable[key] = camera_error or description
             values.append(self.backend.new_input(key, label=key))
         return FxValue(t, values)
 
@@ -346,7 +349,18 @@ class ModelInputs:
                 normal.operation = "NORMALIZE"
                 B.links.new(vector.socket, normal.inputs[0])
                 return self.value(ex, t, B.split_vector(MmeSock(normal.outputs["Vector"]))[:count])
-            direction = shader_light_direction(B, B.vector_of(raw, force=True).socket, self.world_shading)
+            vector = B.vector_of(raw, force=True).socket
+            if not self.world_shading:
+                transform = B.new("ShaderNodeVectorTransform")
+                transform.vector_type = "VECTOR"
+                transform.convert_from, transform.convert_to = "WORLD", "OBJECT"
+                B.links.new(vector, transform.inputs["Vector"])
+                vector = transform.outputs["Vector"]
+            normal = B.new("ShaderNodeVectorMath")
+            normal.operation = "NORMALIZE"
+            B.links.new(vector, normal.inputs[0])
+            x, y, z = B.split_vector(MmeSock(normal.outputs["Vector"]))
+            direction = [x, z, y]
             if self.world_shading:
                 direction.append(0.0)
             return self.value(ex, t, direction[:count])
@@ -772,6 +786,8 @@ class ModelInputs:
             raise FxUnsupported("The selected output depends on clip-space projection.")
         for key, semantic in self.unavailable.items():
             if key in self.backend.inputs:
+                if isinstance(semantic, SceneCameraRequired):
+                    raise semantic
                 raise FxUnsupported(f"Pixel varying {semantic} needs a supported pass-through vertex output.")
         for key, (default, help_text) in self.parameters.items():
             socket = self.backend.inputs.get(key)
@@ -880,20 +896,7 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
     alpha = B.mul(B.min(B.max(alpha, 0.0), 1.0), B.sub(1.0, ex.discard))
     group = surface_group(type(B), encoded, decode_srgb)
     outputs = call(B, group, "Assemble FX surface", {"R": r, "G": g, "B": b, "Alpha": alpha})
-    surfaces = [("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")]
-    if not env.pass_context and scene_lighting_supported(env.scene):
-        light = toon_light(analysis, ps, args, referenced)
-        if light:
-            B.statement("Evaluate FX toon band per light")
-            evaluation, ray = light_inputs(B, env.world_shading)
-            scene_ex = FxExec(program, B, env)
-            scene_ex.overrides[light] = ray
-            rgb = fx_run_entry(scene_ex, ps, args, read)["COLOR0"].c[:3]
-            if env.mmd_shading:
-                rgb = [decode_srgb(B, B.min(B.max(value, 0.0), 1.0)) for value in rgb]
-            surface = accumulate(B, evaluation, rgb, alpha)
-            surfaces.append((SCENE_SURFACE, surface, "NodeSocketShader"))
-    B.finish(surfaces)
+    B.finish([("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")])
 
 
 def _geometry(B, env, analysis):

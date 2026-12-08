@@ -21,7 +21,25 @@ For syncing accessories with MMD models, use PMM Bridge with [mmd_tools](https:/
 2. In the **3D Viewport**, press **N** and open the **NineSync** tab to manage accessories, effects and baking.
 3. When used with **PMM Bridge**, click **Sync Now** in PMM Bridge to import or update accessories along with the project.
 
-Newly applied, eligible toon materials use EEVEE scene lights by default. In the material's **MME Pass** panel, clear **Use Scene Lighting** to return to the MMD light binding. For an eligible material saved before this feature, click **Rebuild FX Material** in EEVEE to expose the switch. It starts off for those materials.
+## Shipped MME compositor assets
+
+NineSync FX automatically registers **NineSync MME Compositors** in Blender's Asset Browser when the add-on is enabled. The **NineSync** catalog collects the `NS_` compositor assets. The groups are stored in `mme_core.blend`, where the **Compositor** workspace sits alongside **Shader Nodes** and **Geometry Nodes**. Assets tagged **Sample Playback** contain packed demonstration frames.
+
+**Enable Compositor Groups** in the add-on preferences controls whether the bundled groups appear in Blender's asset editors. It's on by default. Blender remembers pinned Asset Shelf tabs separately. To hide a pinned **NineSync** tab, open the Compositor Asset Shelf's catalog menu and uncheck **NineSync** while the library is enabled.
+
+For **AutoLuminous Basic** or **Full**, connect a Color AOV or a separate image of the objects that should glow to **Emitter**. Full also accepts an optional previous-frame halo at **History**.
+
+In **PostBorder**, set a visible border and enable **Multiply**, **Subtract**, or **Add** to use **Blur Screen Blend** and **Blur Zoom**. Connect a **Foreground Mask** to protect foreground objects from the border. **Foreground Depth** can refine that mask when **Use Depth** is enabled.
+
+## Inspecting an MME package
+
+To inspect an unpacked MME package from a source checkout, run the following from the repository root with Python and NumPy. The command prints JSON with the shaders, planned passes, controller references, missing resources and inferred target types.
+
+```sh
+python -m tools.mme "/path/to/effect-folder"
+```
+
+Add `--probe` to evaluate a sample vertex and pixel for eligible accessory shaders.
 
 ## Reporting issues
 

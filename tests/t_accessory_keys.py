@@ -1,7 +1,7 @@
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
 import json, shutil, types
-from uuid import uuid4
+import tempfile
 from ninesync_fx.accessories.keying import accessory_record, record_keys
 
 failed = []
@@ -17,8 +17,7 @@ scene = bpy.context.scene
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 settings = scene.ninesync_fx
-work = os.path.join(FIX, "out", f"accessory-keys-{uuid4().hex}")
-os.makedirs(work)
+work = tempfile.mkdtemp(prefix="accessory-keys-")
 plain = os.path.join(work, "thing.x")
 shutil.copy(FIX + "/plain/plainthing.x", plain)
 pmm = os.path.join(work, "p.pmm")

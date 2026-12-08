@@ -38,6 +38,8 @@ class Analysis:
     problems: tuple
     texture_writers: tuple = ()
     loops: tuple = ()
+    camera_inputs: tuple = ()
+    uses_light_object: bool = False
 
 
 def _commands(script):
@@ -167,11 +169,22 @@ def analyze(path, subset=0, material_flags=None, *, pass_type=None, pass_context
     passes = ([writer for _name, writer in writers] + [shader_pass] if shader_pass
               else [p for tech in program.techniques for p in tech.passes])
     names = fx_vs_globals(program, passes, stages=stages, global_names=(item[2] for item in loops))
+    camera_inputs = set()
+    uses_light_object = False
     for g in program.globals.values():
-        if g.name in names:
-            source = fx_classify_global(g, program)
-            if source and source[0] == "control":
-                refs.append((g.name, source[1], source[2], g.type))
+        if g.name not in names:
+            continue
+        source = fx_classify_global(g, program)
+        if not source:
+            continue
+        if source[0] == "control":
+            refs.append((g.name, source[1], source[2], g.type))
+        elif source == ("position", "camera"):
+            camera_inputs.add("POSITION")
+        elif source[0] == "matrix" and source[-1] == "camera" and source[1] in ("VIEW", "WORLDVIEWPROJECTION"):
+            camera_inputs.add(source[1])
+        elif source == ("direction", "light") or (source[0] == "light_color" and source[1] != "DIFFUSE"):
+            uses_light_object = True
     if refs:
         targets.append("CONTROLLER")
     local_position = None
@@ -185,4 +198,5 @@ def analyze(path, subset=0, material_flags=None, *, pass_type=None, pass_context
             local_position = fx_norm_semantic(local) if isinstance(local, str) else None
             targets.append(DEFORM)
     return Analysis(path, program, signature, technique, shader_pass, tuple(targets), tuple(refs),
-                    local_position, tuple(problems), tuple(writers), loops)
+                    local_position, tuple(problems), tuple(writers), loops, tuple(sorted(camera_inputs)),
+                    uses_light_object)

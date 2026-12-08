@@ -152,7 +152,7 @@ jobs:
           RELEASE: ${{ steps.info.outputs.release }}
         run: |
           python - <<'PY'
-          import glob, os, zipfile
+          import glob, os, tomllib, zipfile
           zips = glob.glob("../out/*.zip")
           assert len(zips) == 1, zips
           size = os.path.getsize(zips[0])
@@ -161,8 +161,10 @@ jobs:
           bad = [n for n in names if n.startswith(("tests/", "tools/", "docs/", "src/", ".github/", ".git/", "debug-src/"))
                  or n.endswith((".pyc", "CLAUDE.md"))]
           wanted = ["LICENSE", "hooks.py", "blender_manifest.toml", "__init__.py"]
-          if os.path.exists("data/mme_core.blend"):
-              wanted.append("data/mme_core.blend")
+          with open("blender_manifest.toml", "rb") as manifest:
+              if tomllib.load(manifest)["id"] == "ninesync_fx":
+                  wanted.extend(("data/mme_core.blend", "data/blender_assets.cats.txt"))
+                  bad.extend(n for n in names if n.startswith("data/compositor/") and not n.endswith("/"))
           missing = [n for n in wanted if n not in names]
           print(len(names), "files; unexpected:", bad, "missing:", missing)
           if (bad or missing) and os.environ["RELEASE"] != "true":

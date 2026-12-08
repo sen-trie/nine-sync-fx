@@ -43,6 +43,8 @@ from .properties import (
     NineSyncFXSettings,
 )
 
+
+
 CLASSES = (
     *SETUP_CLASSES,
     NineSyncMMEParameter,

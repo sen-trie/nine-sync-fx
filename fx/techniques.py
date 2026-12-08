@@ -160,12 +160,7 @@ def fx_plan_draws(program, subset_count, values=None):
             continue
         target = ""
         stack = []
-        for command in script.split(";"):
-            if "=" not in command:
-                continue
-            key, value = command.split("=", 1)
-            key = key.strip().lower()
-            value = value.strip()
+        for key, value in fx_script_commands(script):
             if key in ("rendercolortarget", "rendercolortarget0"):
                 target = value
             elif key == "loopbycount":

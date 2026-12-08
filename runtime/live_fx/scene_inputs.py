@@ -9,6 +9,12 @@ LIGHT_TRANSFORM = "ninesync_mme_light_transform"
 LIGHT_AUTO, LIGHT_ROTATION, LIGHT_LOCATION = range(3)
 
 
+class SceneCameraRequired(FxUnsupported):
+    def __init__(self, semantic):
+        self.semantic = semantic
+        super().__init__(f"This effect requires an active scene camera for {semantic}. Set one in Scene Properties > Camera.")
+
+
 def light_uses_rotation(obj, mode=LIGHT_AUTO):
     return mode == LIGHT_ROTATION or (mode == LIGHT_AUTO and obj.type == "LIGHT")
 
@@ -22,20 +28,6 @@ def light_direction_source(obj, index, mode=LIGHT_AUTO):
     if light_uses_rotation(obj, mode):
         return DriverSource(obj, "matrix_world[2]", index=index, scale=-1.0)
     return DriverSource(obj, axis="XYZ"[index], scale=-1.0)
-
-
-def shader_light_direction(B, socket, world_shading):
-    if not world_shading:
-        transform = B.new("ShaderNodeVectorTransform")
-        transform.vector_type = "VECTOR"
-        transform.convert_from, transform.convert_to = "WORLD", "OBJECT"
-        B.links.new(socket, transform.inputs["Vector"])
-        socket = transform.outputs["Vector"]
-    normal = B.new("ShaderNodeVectorMath")
-    normal.operation = "NORMALIZE"
-    B.links.new(socket, normal.inputs[0])
-    x, y, z = B.split_vector(MmeSock(normal.outputs["Vector"]))
-    return [x, z, y]
 
 
 def world_matrix(env, obj):
@@ -55,7 +47,7 @@ def world_matrix(env, obj):
 
 def world_position(env, obj):
     if obj is None:
-        raise FxUnsupported("The scene has no camera for the POSITION semantic.")
+        raise SceneCameraRequired("POSITION")
     return [env.driven(f"{obj.name} position {axis}", DriverSource(obj, axis=axis, scale=1/env.units))
             for axis in "XZY"]
 
@@ -63,7 +55,7 @@ def world_position(env, obj):
 def view_matrix(env):
     camera = env.scene.camera
     if camera is None:
-        raise FxUnsupported("The scene has no camera for the VIEW semantic.")
+        raise SceneCameraRequired("VIEW")
     B = env.backend
     position = world_position(env, camera)
     rows = []
@@ -87,7 +79,7 @@ def camera_projection(env):
     """Reuse the generic accessory path's live MMD camera projection backend."""
     from ...nodes.geo_scene import MmeGeoSceneCore
     if env.scene.camera is None:
-        raise FxUnsupported("The scene has no camera for WORLDVIEWPROJECTION.")
+        raise SceneCameraRequired("WORLDVIEWPROJECTION")
     if env.scene.camera.data.type not in ("PERSP", "ORTHO"):
         raise FxUnsupported("Camera projection requires a perspective or orthographic camera.")
     cached = getattr(env, "camera_wvp", None)

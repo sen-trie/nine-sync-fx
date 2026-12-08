@@ -53,6 +53,8 @@ class PositionExec(FxExec):
             # Recover their local displacement with the live inverse camera matrix.
             matches = [value for projected, value in self.projected.items() if projected[2:] == key[2:]]
             if len(matches) != 1:
+                if self.env.projection_camera_error is not None:
+                    raise self.env.projection_camera_error
                 raise FxUnsupported("Vertex position is not a proven final projection or depth-preserving XY clip edit.")
             original, projected, matrix = matches[0]
             inverse = self.B.new("FunctionNodeInvertMatrix")

@@ -5,7 +5,9 @@ import types
 from typing import NamedTuple, Tuple
 
 from ..common.constants import (
+    ACCESSORY_IMPORT_SCALE_PROP,
     ACCESSORY_PREFIX,
+    ACCESSORY_SOURCE_PROP,
     ACCESSORY_UNIT,
 )
 from ..common.log import log
@@ -98,6 +100,8 @@ def import_plain_accessory(context, path, unit):
     root.empty_display_type = "PLAIN_AXES"
     collection.objects.link(root)
     root.location = context.scene.cursor.location
+    root[ACCESSORY_SOURCE_PROP] = os.path.abspath(path)
+    root[ACCESSORY_IMPORT_SCALE_PROP] = unit
     for child in children:
         child.parent = root
         child.scale = (ACCESSORY_UNIT * unit,) * 3
@@ -134,6 +138,8 @@ def import_standalone_accessory(context, path, unit, use_effect=True, effect_pat
         return None
     root = find_accessory_root(collection, key)
     if root is not None:
+        root[ACCESSORY_SOURCE_PROP] = os.path.abspath(path)
+        root[ACCESSORY_IMPORT_SCALE_PROP] = unit
         root.location = scene.cursor.location
         if bindings:
             from ..common.controls import mme_control_source, mme_load_controls_raw

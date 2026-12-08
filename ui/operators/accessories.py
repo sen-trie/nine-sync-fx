@@ -1,4 +1,5 @@
-﻿import bpy
+import bpy
+import json
 import os
 import traceback
 from pathlib import Path
@@ -10,6 +11,7 @@ from bpy_extras.io_utils import ImportHelper
 from ...accessories.standalone_import import import_plain_accessory, import_standalone_accessory, standalone_accessory
 from ...common.animation import iter_fcurves
 from ...common.constants import (
+    MME_UNSUPPORTED_PROP,
     NINESYNC_NAME,
     REPORT_LOG_LINES,
     REPORT_TEXT_NAME,
@@ -75,7 +77,7 @@ class NINESYNC_FX_OT_key_accessory_visibility(Operator):
 
 class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper):
     bl_idname = "import_scene.ninesync_fx_accessory"
-    bl_label = "Import Standalone Accessory (.x)"
+    bl_label = "Import MMD Accessory"
     bl_description = "Import an MMD accessory mesh and optionally build its companion effect"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -197,8 +199,8 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
             if source:
                 self.prepare_effect_setup(context, source, (control,))
         self.confirmed = True
-        return context.window_manager.invoke_props_dialog(self, title="Import MMD Accessory",
-                                                          confirm_text="Import Accessory", width=505)
+        return self.invoke_file_confirmation(context, title="Import MMD Accessory",
+                                             confirm_text="Import Accessory", width=505)
 
     def import_with_destination(self, context, path, effect_path, *, model=None, control="",
                                 destination=None):
@@ -269,6 +271,9 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
                 self.report({"ERROR"}, str(error))
                 return {"CANCELLED"}
 
+        if self.confirmed and self.file_confirmation_pending():
+            return self.invoke_file_confirmation(context, title="Import MMD Accessory",
+                                                 confirm_text="Import Accessory", width=505, from_browser=False)
         effect_path = bpy.path.abspath(self.effect_path) if self.effect_path else ""
         paths = [os.path.join(folder, name) for name in names]
         if self.show_confirmation and not self.confirmed and not bpy.app.background and not self.preview:
@@ -277,7 +282,9 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
             except (FxError, OSError, RuntimeError, ValueError) as error:
                 self.report({"ERROR"}, str(error))
                 return {"CANCELLED"}
-        imported = 0
+        imported = skipped = 0
+        objects_before = set(context.scene.objects) if not self.preview else set()
+        stages_before = len(getattr(context.scene, "compositor_effects", ()))
         for name, path in zip(names, paths):
             if not os.path.isfile(path):
                 self.report({"WARNING"}, rpt_("Not found: %s") % path)
@@ -314,7 +321,20 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
             if root is not None:
                 imported += 1
         if not self.preview:
-            self.report({"INFO"}, rpt_("Imported %d accessory file(s)") % imported)
+            created = set(context.scene.objects) - objects_before
+            meshes = sum(obj.type == "MESH" for obj in created)
+            for obj in created:
+                if MME_UNSUPPORTED_PROP not in obj:
+                    continue
+                try:
+                    skipped += sum(item.endswith(" (full-screen draw)") for item in json.loads(obj[MME_UNSUPPORTED_PROP]))
+                except (TypeError, ValueError):
+                    log.warning("Accessory %s has invalid full-screen pass metadata", obj.name)
+            stages_added = len(getattr(context.scene, "compositor_effects", ())) - stages_before
+            self.report({"INFO"}, rpt_(
+                "Imported %d accessory file(s), %d object(s), %d mesh(es). "
+                "Skipped %d full-screen pass(es). Added %d compositor stage(s)."
+            ) % (imported, len(created), meshes, skipped, stages_added))
         redraw_all()
         return {"FINISHED"} if imported else {"CANCELLED"}
 

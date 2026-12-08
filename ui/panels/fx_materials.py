@@ -17,6 +17,7 @@ from ...runtime.live_fx.controllers import wire
 from ...runtime.live_fx.scene_inputs import (
     LIGHT_AUTO, LIGHT_LOCATION, LIGHT_ROTATION, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction,
 )
+from ...runtime.live_fx.scene_lighting import SCENE_SURFACE, USE_SCENE_LIGHTING, supported as scene_lighting_supported, sync_output
 from ...runtime.live_fx.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply
 from ...runtime.live_fx.vertex import VERTEX_CORE, VERTEX_NODE
 
@@ -224,6 +225,13 @@ def _set_light_direction(material, value):
     if direction.length_squared:
         material[LIGHT_VECTOR] = tuple(direction.normalized())
         material.update_tag()
+
+
+def _set_scene_lighting(material, enabled):
+    shader = _shader_node(material) if material.get(TOKEN) else None
+    if shader and SCENE_SURFACE in shader.outputs:
+        material[USE_SCENE_LIGHTING] = enabled
+        sync_output(material, shader)
 
 
 def _set_override_light(material, enabled):
@@ -519,6 +527,12 @@ def register_material_controls():
         name="Manual Light Direction", get=lambda material: bool(material.get(MANUAL_LIGHT)),
         set=_set_override_light, options=set(),
     )
+    bpy.types.Material.ninesync_mme_use_scene_lighting = BoolProperty(
+        name="Use Scene Lighting",
+        description="Accumulate the FX toon response to each EEVEE light",
+        get=lambda material: bool(material.get(USE_SCENE_LIGHTING)),
+        set=_set_scene_lighting, options=set(),
+    )
 
 
 def unregister_material_controls():
@@ -530,6 +544,7 @@ def unregister_material_controls():
     del bpy.types.Material.ninesync_mme_light_transform
     del bpy.types.Material.ninesync_mme_direction_picker
     del bpy.types.Material.ninesync_mme_override_scene_light
+    del bpy.types.Material.ninesync_mme_use_scene_lighting
 
 
 class _ConvertedMaterialPanel:
@@ -548,7 +563,7 @@ class NINESYNC_FX_PT_fx_pass(_ConvertedMaterialPanel, bpy.types.Panel):
     bl_label = "MME Pass"
 
     def draw(self, context):
-        draw_mme_pass(self.layout, context.active_object, _materials(context)[0])
+        draw_mme_pass(self.layout, context.active_object, _materials(context)[0], context.scene)
 
 
 def _draw_parameter(layout, parameter):
@@ -561,7 +576,7 @@ def _draw_parameter(layout, parameter):
         layout.prop(parameter, parameter.field, text=parameter.label)
 
 
-def draw_mme_pass(layout, obj, override):
+def draw_mme_pass(layout, obj, override, scene):
     shader = _shader_node(override)
     core = shader.node_tree if shader else None
     if core and "ninesync_fx_units" in core:
@@ -571,6 +586,8 @@ def draw_mme_pass(layout, obj, override):
         row.operator("ninesync_fx.remove_effect", text="Remove", icon="X").target = MATERIAL
     else:
         layout.label(text="Reapply this FX to update its saved settings.", icon="INFO")
+    if shader and SCENE_SURFACE in shader.outputs and scene_lighting_supported(scene):
+        layout.prop(override, "ninesync_mme_use_scene_lighting")
     group = obj.ninesync_mme_passes.get(core.get(SOURCE, "")) if core else None
     if group:
         layout.prop(override, "ninesync_mme_inherit")
@@ -695,4 +712,4 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
                 row.prop(obj, "ninesync_mme_show_specific", text="Pass Settings", emboss=False,
                          icon="TRIA_DOWN" if obj.ninesync_mme_show_specific else "TRIA_RIGHT")
                 if obj.ninesync_mme_show_specific:
-                    draw_mme_pass(specific, obj, obj.active_material)
+                    draw_mme_pass(specific, obj, obj.active_material, context.scene)

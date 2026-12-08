@@ -1,6 +1,6 @@
 import bpy
 
-from ..common.digest import digest
+from ...common.digest import digest
 from .bake_node import mme_find_bake
 
 _LAYOUT_ONLY = {

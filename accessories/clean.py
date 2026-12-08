@@ -8,7 +8,7 @@ from ..runtime.cleanup import (
     mme_purge_owned,
     remove_accessory_children,
 )
-from ..runtime.sample_cache import mme_sample_cache
+from ..runtime.cache.sample_cache import mme_sample_cache
 
 
 # Removes all accessory roots with their pass objects and owned materials and groups, the emptied collection

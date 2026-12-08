@@ -8,11 +8,11 @@ from bpy.types import Operator
 from ...common.controls import mme_effect_passes
 from ...common.log import log
 from ...common.scene_utils import redraw_all
-from ...runtime.bake import (
+from ...runtime.bake.runner import (
     mme_bake_pass,
     mme_clear_bake,
 )
-from ...runtime.bake_store import (
+from ...runtime.bake.bake_store import (
     mme_store_batch_begin,
     mme_store_batch_end,
 )

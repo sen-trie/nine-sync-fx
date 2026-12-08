@@ -18,6 +18,7 @@ Run these scripts in Blender with `--factory-startup --offline-mode --python-exi
 - `t_live_fx_converters.py`, `t_live_fx_undo.py`, and `t_live_fx_node_library.py` cover conversion, undo and redo, and shared node groups with bundled fixtures.
 - `t_live_fx_import_setup.py` covers paired controller imports, shape-key bindings, and rejection of unsupported scene effects.
 - `t_live_fx_pmx.py` checks toon conversion on a supplied PMX model, and `t_live_fx_pass_graphs.py` checks accessory pass rebuilds and bakes.
+- `t_live_fx_scene_lighting.py` checks toon bands, colored fill, alpha and the saved lighting switch with Blender 5.3 EEVEE. It requires a GPU that supports EEVEE.
 
 ## Fixtures
 

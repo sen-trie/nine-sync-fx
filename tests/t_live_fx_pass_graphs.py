@@ -16,7 +16,7 @@ import paths
 paths.prepare("ninesync_fx")
 import ninesync_fx
 from ninesync_fx.common.constants import MME_PASS_KEY_PROP, MME_STAGE_PROP
-from ninesync_fx.runtime import build_effect
+from ninesync_fx.runtime.build import build_effect
 
 
 def make_scene():

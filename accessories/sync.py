@@ -3,7 +3,7 @@ from ..common.controls import mme_effect_roots
 from ..common.log import log
 from ..common.scene_utils import model_key
 from ..common.state import _mme_state
-from ..runtime.bake import mme_run_bake_checks
+from ..runtime.bake.runner import mme_run_bake_checks
 from ..runtime.steps import run_steps
 from .batch import (
     import_accessory_steps_all,

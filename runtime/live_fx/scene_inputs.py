@@ -1,6 +1,7 @@
 """Live model and camera inputs expressed through the existing scalar node backend."""
 
 from ...fx.errors import FxUnsupported
+from ...nodes.socket import MmeSock
 from .controllers import DriverSource
 
 SWAP = (0, 2, 1)
@@ -21,6 +22,20 @@ def light_direction_source(obj, index, mode=LIGHT_AUTO):
     if light_uses_rotation(obj, mode):
         return DriverSource(obj, "matrix_world[2]", index=index, scale=-1.0)
     return DriverSource(obj, axis="XYZ"[index], scale=-1.0)
+
+
+def shader_light_direction(B, socket, world_shading):
+    if not world_shading:
+        transform = B.new("ShaderNodeVectorTransform")
+        transform.vector_type = "VECTOR"
+        transform.convert_from, transform.convert_to = "WORLD", "OBJECT"
+        B.links.new(socket, transform.inputs["Vector"])
+        socket = transform.outputs["Vector"]
+    normal = B.new("ShaderNodeVectorMath")
+    normal.operation = "NORMALIZE"
+    B.links.new(socket, normal.inputs[0])
+    x, y, z = B.split_vector(MmeSock(normal.outputs["Vector"]))
+    return [x, z, y]
 
 
 def world_matrix(env, obj):
@@ -71,8 +86,6 @@ def view_matrix(env):
 def camera_projection(env):
     """Reuse the generic accessory path's live MMD camera projection backend."""
     from ...nodes.geo_scene import MmeGeoSceneCore
-    from ...nodes.socket import MmeSock
-
     if env.scene.camera is None:
         raise FxUnsupported("The scene has no camera for WORLDVIEWPROJECTION.")
     if env.scene.camera.data.type not in ("PERSP", "ORTHO"):

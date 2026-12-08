@@ -23,13 +23,13 @@ from ..common.scene_utils import (
 from ..common.state import _mme_runtimes
 from ..fx.errors import FxError
 from ..fx.loader import fx_parse_file
-from ..runtime.build_effect import mme_build_effect_steps
+from ..runtime.build.build_effect import mme_build_effect_steps
 from ..runtime.cleanup import (
     mme_clear_root_props,
     remove_accessory_children,
     remove_accessory_children_single,
 )
-from ..runtime.controls_resolve import (
+from ..runtime.inputs.controls_resolve import (
     mme_morph_curves,
     mme_resolve_controls,
 )

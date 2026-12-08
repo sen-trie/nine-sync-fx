@@ -1,13 +1,13 @@
 import bpy
 import numpy as np
 
-from ..common.constants import (
+from ...common.constants import (
     ACCESSORY_UNIT,
     MME_SWAP3,
 )
-from ..common.controls import mme_control_use_prop
-from ..fx.types import fx_is_numeric
-from .matrices import (
+from ...common.controls import mme_control_use_prop
+from ...fx.types import fx_is_numeric
+from ..matrices import (
     mme_np_matrix,
     mme_world_row,
 )

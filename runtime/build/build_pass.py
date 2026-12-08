@@ -3,7 +3,7 @@ import json
 import numpy as np
 import time
 
-from ..common.constants import (
+from ...common.constants import (
     MME_ATTR_CULL,
     MME_ATTR_INST,
     MME_ATTR_NRM,
@@ -22,44 +22,44 @@ from ..common.constants import (
     MME_UNIFORMS_PROP,
     MME_VARYINGS_PROP,
 )
-from ..common.log import log
-from ..fx.errors import FxError
-from ..fx.params import fx_vs_globals
-from ..fx.types import fx_is_numeric
-from ..nodes.drivers import mme_set_drivers
-from ..nodes.geo_sprites import mme_is_sprite_mesh
-from ..nodes.geo_tree import (
+from ...common.log import log
+from ...fx.errors import FxError
+from ...fx.params import fx_vs_globals
+from ...fx.types import fx_is_numeric
+from ...nodes.drivers import mme_set_drivers
+from ...nodes.geo_sprites import mme_is_sprite_mesh
+from ...nodes.geo_tree import (
     mme_bake_only_tree,
     mme_build_geo_tree,
 )
-from ..nodes.material_compile import (
+from ...nodes.material_compile import (
     mme_compile_material,
     mme_fallback_material,
 )
-from ..nodes.material_env import mme_blend_mode
-from ..nodes.material_instanced import (
+from ...nodes.material_env import mme_blend_mode
+from ...nodes.material_instanced import (
     MME_ORDER_FREE_MODES,
     mme_instanced_material,
 )
-from ..nodes.names import mme_varying_name
+from ...nodes.names import mme_varying_name
 from .affine import (
     mme_affine_missing,
     mme_affine_plan,
 )
-from .drivers import (
+from ..inputs.drivers import (
     mme_drive_uniforms,
     mme_needs_handler,
 )
-from .matrices import mme_world_row
-from .mesh_build import (
+from ..matrices import mme_world_row
+from ..mesh_build import (
     mme_build_mesh,
     mme_child_matrix,
     mme_pass_object,
     mme_set_attribute,
     mme_world_to_local,
 )
-from .precull import mme_precull_file
-from .progress import mme_progress_within
+from ..cache.precull import mme_precull_file
+from ..progress import mme_progress_within
 from .pruning import (
     mme_empty_at_zero_tr,
     mme_alpha_gates,
@@ -69,8 +69,8 @@ from .pruning import (
     mme_prune_mask,
 )
 from .strips import mme_simplify_strip
-from .update import mme_write_outputs
-from .vs_eval import (
+from ..update import mme_write_outputs
+from ..vs_eval import (
     MmePassData,
     mme_clip_world,
     mme_loop_count,

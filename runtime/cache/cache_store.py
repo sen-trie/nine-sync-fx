@@ -2,15 +2,15 @@ import bpy
 import os
 import tempfile
 
-from ..common.constants import (
+from ...common.constants import (
     ADDON_PACKAGE,
     MME_BAKE_STORE_LIMIT,
     MME_CACHE_FOLDER,
     MME_CACHE_LIMIT,
     MME_CACHE_LEGACY_FOLDER,
 )
-from ..common.log import log
-from ..nodes.library_store import mme_user_folder
+from ...common.log import log
+from ...nodes.library_store import mme_user_folder
 
 
 # The add-on's preferences: standalone this is FX's own class under its own id; in the combined build it is the one class the

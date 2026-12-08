@@ -2,12 +2,12 @@ import bpy
 import os
 import shutil
 
-from ..common.constants import (
+from ...common.constants import (
     MME_BAKE_LAYOUT_FOLDER,
     MME_GN_MODIFIER,
     MME_PASS_KEY_PROP,
 )
-from ..common.log import log
+from ...common.log import log
 from .bake_node import mme_managed_bake
 
 

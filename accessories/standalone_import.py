@@ -137,7 +137,7 @@ def import_standalone_accessory(context, path, unit, use_effect=True, effect_pat
         root.location = scene.cursor.location
         if bindings:
             from ..common.controls import mme_control_source, mme_load_controls_raw
-            from ..runtime.controls_resolve import mme_manual_set
+            from ..runtime.inputs.controls_resolve import mme_manual_set
 
             for control, desc in mme_load_controls_raw(root).items():
                 target = bindings.get(mme_control_source(desc))

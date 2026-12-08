@@ -5,7 +5,7 @@ import os
 import tempfile
 import time
 
-from ..common.constants import (
+from ...common.constants import (
     MME_ANALYSIS_DTYPE,
     MME_MEMORY_BUDGETS,
     MME_SIMPLIFY_BUDGET,
@@ -16,24 +16,24 @@ from ..common.constants import (
     MME_STRIP_CACHE_ENTRIES,
     MME_STRIP_CACHE_VERSION,
 )
-from ..common.log import log
-from ..fx.types import fx_is_numeric
-from .cache_store import (
+from ...common.log import log
+from ...fx.types import fx_is_numeric
+from ..cache.cache_store import (
     mme_cache_touch,
     mme_cache_trim,
 )
-from .progress import mme_progress_within
-from .sample_cache import (
+from ..progress import mme_progress_within
+from ..cache.sample_cache import (
     mme_sample_cache,
     mme_sample_pass_key,
 )
-from .variants import (
+from ..inputs.variants import (
     mme_apply_variant,
     mme_condition,
     mme_condition_key,
     mme_exact_state_key,
 )
-from .vs_eval import (
+from ..vs_eval import (
     MmePassData,
     mme_budget,
     mme_clip_world,

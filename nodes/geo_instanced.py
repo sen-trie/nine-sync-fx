@@ -56,7 +56,7 @@ def mme_reader(S, name, data_type):
 
 
 # The instanced output of a LoopByCount pass whose vertex shader the build proved affine per particle (see
-# runtime/affine.py). The shader runs only on plan.refs, a few source vertices that form one n-gon per particle
+# runtime/build/affine.py). The shader runs only on plan.refs, a few source vertices that form one n-gon per particle
 # point. Each reference vertex carries fixed weights (times the vertex count); its shader results times those
 # weights, averaged over the face, are the instance transform and the coefficients the instanced material
 # rebuilds each varying from (instance attributes named by mme_affine_name). Mesh to Points on the faces then

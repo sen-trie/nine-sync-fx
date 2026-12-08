@@ -40,10 +40,10 @@ from ..common.scene_utils import (
 )
 from ..fx.params import fx_vs_globals
 from ..xfile.textures import resolve_x_texture
-from .bake_node import mme_managed_bake
-from .bake_paths import mme_disk_frames
-from .bake_scope import mme_bake_scope
-from .drivers import mme_handler_uniforms
+from .bake.bake_node import mme_managed_bake
+from .bake.bake_paths import mme_disk_frames
+from .bake.bake_scope import mme_bake_scope
+from .inputs.drivers import mme_handler_uniforms
 
 MME_TRANSFORM_PATHS = (
     "location",

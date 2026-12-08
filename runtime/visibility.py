@@ -17,7 +17,7 @@ from ..common.constants import (
 from ..common.log import log
 from .frame_state import mme_prune_state
 from .progress import mme_progress_within
-from .variants import (
+from .inputs.variants import (
     mme_apply_variant,
     mme_condition,
     mme_condition_key,

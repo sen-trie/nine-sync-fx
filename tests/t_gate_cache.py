@@ -2,9 +2,9 @@ import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
 import glob, importlib, shutil, tempfile
 import paths
-pruning = importlib.import_module("ninesync_fx.runtime.pruning")
-build_pass = importlib.import_module("ninesync_fx.runtime.build_pass")
-cache_store = importlib.import_module("ninesync_fx.runtime.cache_store")
+pruning = importlib.import_module("ninesync_fx.runtime.build.pruning")
+build_pass = importlib.import_module("ninesync_fx.runtime.build.build_pass")
+cache_store = importlib.import_module("ninesync_fx.runtime.cache.cache_store")
 
 failed = []
 checks = 0

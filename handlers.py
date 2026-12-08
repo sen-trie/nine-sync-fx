@@ -15,18 +15,18 @@ from .common.state import (
     _mme_state,
 )
 from .nodes.library_store import mme_library_sync
-from .runtime.build_effect import (
+from .runtime.build.build_effect import (
     mme_rebuild_needed,
     mme_run_rebuilds,
 )
-from .runtime.bake import mme_queue_bake_check
-from .runtime.drivers import mme_revive_drivers
+from .runtime.bake.runner import mme_queue_bake_check
+from .runtime.inputs.drivers import mme_revive_drivers
 from .runtime.effect_files import (
     mme_missing_files,
     mme_missing_text,
 )
 from .runtime.progress import mme_progress_tick
-from .runtime.sample_cache import mme_sample_cache
+from .runtime.cache.sample_cache import mme_sample_cache
 from .runtime.update import mme_update_scene
 from .ui.hook_entry import (
     clean_hook,

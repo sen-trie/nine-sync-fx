@@ -13,13 +13,13 @@ from ...common.state import (
     _mme_runtimes,
     _mme_state,
 )
-from ...runtime.build_effect import mme_rebuild_effect
+from ...runtime.build.build_effect import mme_rebuild_effect
 from ...runtime.effect_files import (
     mme_missing_files,
 )
-from ...runtime.bake_store import mme_store_clear
-from ...runtime.cache_store import mme_cache_clear
-from ...runtime.params import mme_reset_params
+from ...runtime.bake.bake_store import mme_store_clear
+from ...runtime.cache.cache_store import mme_cache_clear
+from ...runtime.inputs.params import mme_reset_params
 from ...runtime.progress import mme_target_roots
 from ...runtime.update import mme_update_scene
 from ..helpers import missing_files_report

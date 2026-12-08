@@ -1,14 +1,14 @@
 import bpy
 import time
 
-from ..common.constants import (
+from ...common.constants import (
     MME_BAKED_PROP,
     MME_GN_MODIFIER,
     MME_REBUILD_DELAY,
 )
-from ..common.digest import brief_inputs
-from ..common.log import log
-from ..common.state import _mme_state
+from ...common.digest import brief_inputs
+from ...common.log import log
+from ...common.state import _mme_state
 from .bake_node import mme_managed_bake
 from .bake_paths import (
     mme_pass_bake_folder,
@@ -22,9 +22,9 @@ from .bake_store import (
     mme_store_publish,
     mme_store_touch,
 )
-from .drivers import mme_needs_handler
-from .live_edit import mme_live_restore, mme_live_suspend
-from .manifest import (
+from ..inputs.drivers import mme_needs_handler
+from ..live_edit import mme_live_restore, mme_live_suspend
+from ..manifest import (
     mme_bake_decision,
     mme_bake_state,
     mme_bake_storage,

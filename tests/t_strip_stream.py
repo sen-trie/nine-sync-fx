@@ -1,7 +1,7 @@
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
 import importlib
-strips = importlib.import_module("ninesync_fx.runtime.strips")
+strips = importlib.import_module("ninesync_fx.runtime.build.strips")
 constants = importlib.import_module("ninesync_fx.common.constants")
 strips.MME_SPILL_MIN_BYTES = 0
 

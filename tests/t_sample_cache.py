@@ -2,8 +2,8 @@ import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_fx import *
 import hashlib, importlib, shutil, tempfile, types
 import paths
-cache_mod = importlib.import_module("ninesync_fx.runtime.sample_cache")
-strips = importlib.import_module("ninesync_fx.runtime.strips")
+cache_mod = importlib.import_module("ninesync_fx.runtime.cache.sample_cache")
+strips = importlib.import_module("ninesync_fx.runtime.build.strips")
 
 failed = []
 checks = 0

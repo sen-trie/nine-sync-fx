@@ -21,8 +21,11 @@ from ...nodes.socket import MmeSock
 from .node_math import resolved_intrinsic, resolved_math, surface_group
 from .node_library import call
 from .analysis import DEFORM
-from .scene_inputs import world_matrix, world_position, view_matrix, camera_projection, light_direction_source
-from .scene_inputs import LIGHT_TRANSFORM, LIGHT_AUTO
+from .scene_lighting import SCENE_SURFACE, accumulate, light_inputs, supported as scene_lighting_supported, toon_light
+from .scene_inputs import (
+    LIGHT_AUTO, LIGHT_TRANSFORM, camera_projection, light_direction_source, shader_light_direction,
+    view_matrix, world_matrix, world_position,
+)
 from .controllers import AXES, CONTROL_DATA, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource, DriverExpression, resolve, wire, wire_time
 
 
@@ -343,21 +346,10 @@ class ModelInputs:
                 normal.operation = "NORMALIZE"
                 B.links.new(vector.socket, normal.inputs[0])
                 return self.value(ex, t, B.split_vector(MmeSock(normal.outputs["Vector"]))[:count])
+            direction = shader_light_direction(B, B.vector_of(raw, force=True).socket, self.world_shading)
             if self.world_shading:
-                node = B.new("ShaderNodeVectorMath")
-                node.operation = "NORMALIZE"
-                B.links.new(B.vector_of(raw, force=True).socket, node.inputs[0])
-                x, y, z = B.split_vector(MmeSock(node.outputs["Vector"]))
-                return self.value(ex, t, ([x, z, y] + [0.0])[:count])
-            transform = B.new("ShaderNodeVectorTransform")
-            transform.vector_type = "VECTOR"
-            transform.convert_from, transform.convert_to = "WORLD", "OBJECT"
-            B.links.new(B.vector_of(raw, force=True).socket, transform.inputs["Vector"])
-            normal = B.new("ShaderNodeVectorMath")
-            normal.operation = "NORMALIZE"
-            B.links.new(transform.outputs["Vector"], normal.inputs[0])
-            x, y, z = B.split_vector(MmeSock(normal.outputs["Vector"]))
-            return self.value(ex, t, [x, z, y][:count])
+                direction.append(0.0)
+            return self.value(ex, t, direction[:count])
         raise FxUnsupported(f"Unsupported global {g.name}: {semantic or source[1]}.")
 
     def material_values(self, semantic, count):
@@ -875,9 +867,9 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
             components.append(B.new_input(key, label=key))
         return FxValue(t, components)
 
-    outputs = fx_run_entry(ex, ps, args, read)
-    color = outputs.get("COLOR0")
-    if not fx_is_numeric(getattr(color, "t", None)) or color.t[1] != (4,) or set(outputs) != {"COLOR0"}:
+    color_outputs = fx_run_entry(ex, ps, args, read)
+    color = color_outputs.get("COLOR0")
+    if not fx_is_numeric(getattr(color, "t", None)) or color.t[1] != (4,) or set(color_outputs) != {"COLOR0"}:
         raise FxUnsupported("The material profile requires a single float4 COLOR0 pixel output.")
     r, g, b, alpha = color.c
     B.statement("Publish COLOR0")
@@ -888,7 +880,20 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
     alpha = B.mul(B.min(B.max(alpha, 0.0), 1.0), B.sub(1.0, ex.discard))
     group = surface_group(type(B), encoded, decode_srgb)
     outputs = call(B, group, "Assemble FX surface", {"R": r, "G": g, "B": b, "Alpha": alpha})
-    B.finish([("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")])
+    surfaces = [("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")]
+    if not env.pass_context and scene_lighting_supported(env.scene):
+        light = toon_light(analysis, ps, args, referenced)
+        if light:
+            B.statement("Evaluate FX toon band per light")
+            evaluation, ray = light_inputs(B, env.world_shading)
+            scene_ex = FxExec(program, B, env)
+            scene_ex.overrides[light] = ray
+            rgb = fx_run_entry(scene_ex, ps, args, read)["COLOR0"].c[:3]
+            if env.mmd_shading:
+                rgb = [decode_srgb(B, B.min(B.max(value, 0.0), 1.0)) for value in rgb]
+            surface = accumulate(B, evaluation, rgb, alpha)
+            surfaces.append((SCENE_SURFACE, surface, "NodeSocketShader"))
+    B.finish(surfaces)
 
 
 def _geometry(B, env, analysis):

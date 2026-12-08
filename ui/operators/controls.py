@@ -11,8 +11,8 @@ from ...common.controls import (
 )
 from ...common.state import _mme_state
 from ...common.scene_utils import redraw_all
-from ...runtime.build_effect import mme_rebuild_effect
-from ...runtime.controls_resolve import (
+from ...runtime.build.build_effect import mme_rebuild_effect
+from ...runtime.inputs.controls_resolve import (
     mme_apply_manual_controls,
     mme_control_item,
     mme_manual_armature,

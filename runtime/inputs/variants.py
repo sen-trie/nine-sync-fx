@@ -1,24 +1,24 @@
 import json
 import numpy as np
 
-from ..common.animation import iter_fcurves
-from ..common.constants import (
+from ...common.animation import iter_fcurves
+from ...common.constants import (
     MME_VARIANT_FRAMES,
     MME_VARIANT_MAX,
     PMM_FPS,
 )
-from ..common.controls import (
+from ...common.controls import (
     mme_control_use_prop,
     mme_load_controls,
     mme_param_meta,
 )
-from ..common.scene_utils import scene_fps
-from ..fx.params import fx_structural_params
-from ..fx.semantics import (
+from ...common.scene_utils import scene_fps
+from ...fx.params import fx_structural_params
+from ...fx.semantics import (
     FxSceneState,
     fx_classify_global,
 )
-from ..fx.types import (
+from ...fx.types import (
     fx_is_numeric,
     fx_resolve_type,
 )

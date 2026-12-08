@@ -18,7 +18,7 @@ from ..common.log import log
 from ..common.state import _mme_state
 from ..fx.semantics import fx_classify_global
 from ..fx.types import fx_is_numeric
-from .drivers import mme_handler_uniforms
+from .inputs.drivers import mme_handler_uniforms
 from .frame_state import mme_frame_state
 from .matrices import (
     mme_np_matrix,

@@ -1,25 +1,25 @@
 import bpy
 import json
 
-from ..common.constants import (
+from ...common.constants import (
     ACCESSORY_UNIT,
     MME_BACKEND_PROP,
     MME_BAKED_PROP,
     MME_DRIVEN_PROP,
     MME_UNIFORMS_PROP,
 )
-from ..common.controls import (
+from ...common.controls import (
     mme_control_use_prop,
     mme_load_controls,
     mme_param_meta,
     mme_shapekey_spec,
 )
-from ..fx.semantics import fx_classify_global
-from ..fx.types import (
+from ...fx.semantics import fx_classify_global
+from ...fx.types import (
     fx_is_numeric,
     fx_resolve_type,
 )
-from ..nodes.drivers import mme_add_driver
+from ...nodes.drivers import mme_add_driver
 
 
 # Driver description for one component of a shader uniform: scene time, viewport size, an effect parameter, a

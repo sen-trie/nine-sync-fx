@@ -1,14 +1,14 @@
 import numpy as np
 
-from ..common.constants import (
+from ...common.constants import (
     MME_PRUNE_TR,
     MME_SWAP3,
 )
-from ..fx.semantics import FxSceneState
-from ..fx.types import fx_is_numeric
-from ..nodes.names import mme_varying_name
-from .frame_state import mme_prune_state
-from .vs_eval import (
+from ...fx.semantics import FxSceneState
+from ...fx.types import fx_is_numeric
+from ...nodes.names import mme_varying_name
+from ..frame_state import mme_prune_state
+from ..vs_eval import (
     MmePassData,
     mme_clip_culled,
     mme_loop_values,

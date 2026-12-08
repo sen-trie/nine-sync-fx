@@ -18,6 +18,7 @@ from .images import discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
 from .node_library import discard_groups, owned_children
 from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction
+from .scene_lighting import SCENE_SURFACE, USE_SCENE_LIGHTING, supported as scene_lighting_supported, sync_output
 from .vertex import VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node, install as install_vertex, uninstall as uninstall_vertex
 
 
@@ -71,14 +72,15 @@ def _core_node(tree, token):
     return found[0]
 
 
-def _socket_fields(tree):
+def _socket_fields(tree, *, include_scene_surface=True):
     return tuple((item.in_out, item.name, item.socket_type) for item in tree.interface.items_tree
-                 if item.item_type == "SOCKET")
+                 if item.item_type == "SOCKET"
+                 and (include_scene_surface or item.in_out != "OUTPUT" or item.name != SCENE_SURFACE))
 
 
 def _swap_core(wrapper, node, new):
     old = node.node_tree
-    if _socket_fields(old) != _socket_fields(new):
+    if _socket_fields(old, include_scene_surface=False) != _socket_fields(new, include_scene_surface=False):
         raise FxUnsupported("The FX input/output interface changed. The existing effect was kept.")
     defaults = {s.name: s.default_value for s in node.inputs if s.type == "VALUE"}
     incoming = [(link.from_socket, link.to_socket.name) for link in wrapper.links if link.to_node == node]
@@ -92,7 +94,7 @@ def _swap_core(wrapper, node, new):
             if not any(link.from_socket == source for link in node.inputs[name].links):
                 wrapper.links.new(source, node.inputs[name])
         for name, dest in outgoing:
-            if not any(link.to_socket == dest for link in node.outputs[name].links):
+            if name in node.outputs and not any(link.to_socket == dest for link in node.outputs[name].links):
                 wrapper.links.new(node.outputs[name], dest)
 
     try:
@@ -171,6 +173,9 @@ def _new_material(obj, slot, index, original, core, token, result):
         output = tree.nodes.new("ShaderNodeOutputMaterial")
         output.location.x = 290
         tree.links.new(node.outputs["Surface"], output.inputs["Surface"])
+        if SCENE_SURFACE in node.outputs:
+            result[USE_SCENE_LIGHTING] = True
+            sync_output(result, node)
         slot.link = "OBJECT"
         slot.material = result
     except Exception:
@@ -355,7 +360,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                         morph_signature(obj, original), interpolation, tuple(image.size) if image else (),
                         scene.render.engine if target == MATERIAL and facts.texture_writers else None,
                         target, slot if target == MATERIAL else 0,
-                        units, tuple(layer.name for layer in obj.data.uv_layers), colors.name if colors else ""])
+                        units, tuple(layer.name for layer in obj.data.uv_layers), colors.name if colors else "",
+                        *(("scene-lighting",) if target == MATERIAL and scene_lighting_supported(scene) else ())])
     if old and old.get(SIGNATURE) == signature and not force_rebuild and not bindings:
         messages = binding_diagnostics(old, scene, include_stored=False)
         if old_vertex:
@@ -410,7 +416,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             deformer = _deformer(obj)
             if deformer and _core_node(deformer.node_group, deformer.node_group[TOKEN]).node_tree.get(SOURCE) == str(facts.path):
                 raise FxUnsupported("The same FX already supplies standalone deformation. Remove that copy before applying the full material FX.")
-        if old and _socket_fields(old) != _socket_fields(core):
+        if old and _socket_fields(old, include_scene_surface=False) != _socket_fields(core, include_scene_surface=False):
             raise FxUnsupported("The FX input/output interface changed. The existing effect was kept.")
         if old_vertex and vertex and _socket_fields(old_vertex) != _socket_fields(vertex):
             raise FxUnsupported("The FX vertex interface changed. The existing effect was kept.")
@@ -448,6 +454,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 inserted = True
         if old:
             _swap_core(wrapper, node, core)
+            if target == MATERIAL:
+                sync_output(existing, node)
         elif target == MATERIAL:
             existing = _new_material(obj, selected_slot, slot, original, core, token, new_material)
         else:

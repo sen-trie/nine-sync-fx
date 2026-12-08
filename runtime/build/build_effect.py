@@ -5,7 +5,7 @@ import time
 import traceback
 import types
 
-from ..common.constants import (
+from ...common.constants import (
     ACCESSORY_UNIT,
     MME_BACKEND_PROP,
     MME_CORE_FILE,
@@ -18,43 +18,43 @@ from ..common.constants import (
     MME_RUNTIME_VALUES_PROP,
     MME_UNSUPPORTED_PROP,
 )
-from ..common.controls import (
+from ...common.controls import (
     mme_ensure_use_props,
     mme_load_controls,
     mme_load_controls_raw,
 )
-from ..common.log import log
-from ..common.scene_utils import (
+from ...common.log import log
+from ...common.scene_utils import (
     accessory_collection,
     redraw_all,
     short_name,
 )
-from ..common.state import (
+from ...common.state import (
     _mme_core,
     _mme_runtimes,
     _mme_state,
 )
-from ..fx.errors import FxError
-from ..fx.loader import fx_parse_file
-from ..fx.params import (
+from ...fx.errors import FxError
+from ...fx.loader import fx_parse_file
+from ...fx.params import (
     fx_overridden_params,
     fx_structural_params,
 )
-from ..nodes.stage_bodies import mme_group_effect_frames
-from ..nodes.user_frames import mme_clear_stash, mme_stash_pass, mme_unstash_pass
+from ...nodes.stage_bodies import mme_group_effect_frames
+from ...nodes.user_frames import mme_clear_stash, mme_stash_pass, mme_unstash_pass
 from .build_pass import mme_build_pass
-from .bake_paths import mme_drop_pass_bake
-from .cleanup import remove_accessory_children_single
-from .controls_resolve import mme_apply_manual_controls
-from .effect_files import (
+from ..bake.bake_paths import mme_drop_pass_bake
+from ..cleanup import remove_accessory_children_single
+from ..inputs.controls_resolve import mme_apply_manual_controls
+from ..effect_files import (
     mme_missing_files,
     mme_missing_text,
     mme_resolved_path,
     mme_stored_path,
 )
-from .steps import run_steps
-from .frame_state import mme_frame_state
-from .manifest import (
+from ..steps import run_steps
+from ..frame_state import mme_frame_state
+from ..manifest import (
     mme_build_decision,
     mme_build_inputs,
     mme_log_action,
@@ -64,26 +64,26 @@ from .manifest import (
     mme_shared_inputs,
     mme_sig,
 )
-from .params import (
+from ..inputs.params import (
     mme_built_values,
     mme_param_signature,
     mme_param_values,
     mme_sync_params,
 )
-from .progress import (
+from ..progress import (
     mme_progress_begin,
     mme_progress_end,
     mme_progress_step,
 )
-from .runtime import MmeRuntime
-from .variants import mme_build_variants
-from .visibility import (
+from ..runtime import MmeRuntime
+from ..inputs.variants import mme_build_variants
+from ..visibility import (
     mme_capture_pass,
     mme_capture_visibility,
     mme_link_visibility,
     mme_restore_visibility,
 )
-from .vs_eval import mme_self_tr_globals
+from ..vs_eval import mme_self_tr_globals
 
 
 
@@ -106,7 +106,7 @@ def mme_build_effect(*args, **kwargs):
 # The stale and queued-rebuild marks are cleared after the built values are recorded: scene updates during the build
 # compare against the old values and would mark the effect stale again.
 def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_path, unit, controls, existing=None, force=False):
-    from .live_fx.render_policy import require_live_effect
+    from ..live_fx.render_policy import require_live_effect
 
     program = fx_parse_file(fx_path)
     require_live_effect(fx_path, program=program)

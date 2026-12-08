@@ -27,7 +27,7 @@ from ...common.controls import (
 )
 from ...common.state import _mme_state
 from ...runtime.effect_files import mme_missing_files
-from ...runtime.bake_node import mme_managed_bake
+from ...runtime.bake.bake_node import mme_managed_bake
 from ...runtime.manifest import mme_bake_state
 from ..helpers import (
     draw_wrapped,

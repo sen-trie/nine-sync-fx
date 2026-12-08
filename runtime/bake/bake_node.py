@@ -1,4 +1,4 @@
-from ..common.constants import (
+from ...common.constants import (
     MME_BAKE_NODE,
     MME_BAKE_NODE_LEGACY_LABEL,
     MME_GN_MODIFIER,

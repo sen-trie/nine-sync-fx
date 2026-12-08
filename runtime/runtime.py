@@ -16,8 +16,8 @@ from ..fx.types import FxValue
 from ..nodes.images import mme_load_pixels
 from ..xfile.textures import resolve_x_texture
 from .effect_files import mme_resolved_path
-from .geometry_cache import mme_x_effect_geometry
-from .params import mme_built_values
+from .cache.geometry_cache import mme_x_effect_geometry
+from .inputs.params import mme_built_values
 
 
 # Everything needed to evaluate one effect: parsed program, merged mesh arrays, texture store, planned draws,

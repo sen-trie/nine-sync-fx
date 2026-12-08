@@ -2,14 +2,14 @@ import bpy
 import json
 import os
 
-from ..common.constants import (
+from ...common.constants import (
     MME_CONTROL_PREFIX,
     MME_MANUAL_BONES_PROP,
     MME_MANUAL_PREFIX,
     MME_OBJECT_ITEMS,
     MME_SELF_NAMES,
 )
-from ..common.scene_utils import (
+from ...common.scene_utils import (
     accessory_collection,
     accessory_key,
     find_accessory_root,
@@ -17,8 +17,8 @@ from ..common.scene_utils import (
     model_key,
     pose_bone_name,
 )
-from ..fx.semantics import fx_classify_global
-from ..nodes.names import mme_prop_name
+from ...fx.semantics import fx_classify_global
+from ...nodes.names import mme_prop_name
 
 
 # Maps the effect's CONTROLOBJECT globals to things in the scene: itself, another accessory, a PMM model

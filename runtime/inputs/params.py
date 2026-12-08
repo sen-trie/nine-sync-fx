@@ -1,12 +1,12 @@
 import json
 
-from ..common.constants import (
+from ...common.constants import (
     MME_PARAMS_PROP,
     MME_PARAM_BUILT_PROP,
     MME_PARAM_PREFIX,
 )
-from ..common.controls import mme_param_meta
-from ..nodes.names import mme_prop_name
+from ...common.controls import mme_param_meta
+from ...nodes.names import mme_prop_name
 from .variants import mme_param_key_fingerprint
 
 

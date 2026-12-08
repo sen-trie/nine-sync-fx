@@ -23,9 +23,9 @@ from ..fx.semantics import (
     fx_lh_perspective,
 )
 from ..fx.types import fx_resolve_type
-from .control_values import mme_control_values
+from .inputs.control_values import mme_control_values
 from .matrices import mme_np_matrix
-from .params import mme_param_values
+from .inputs.params import mme_param_values
 
 
 # Fills the scene state from the render camera: MMD-space eye, direction and view matrix, and a projection

@@ -21,6 +21,8 @@ For syncing accessories with MMD models, use PMM Bridge with [mmd_tools](https:/
 2. In the **3D Viewport**, press **N** and open the **NineSync** tab to manage accessories, effects and baking.
 3. When used with **PMM Bridge**, click **Sync Now** in PMM Bridge to import or update accessories along with the project.
 
+Newly applied, eligible toon materials use EEVEE scene lights by default. In the material's **MME Pass** panel, clear **Use Scene Lighting** to return to the MMD light binding. For an eligible material saved before this feature, click **Rebuild FX Material** in EEVEE to expose the switch. It starts off for those materials.
+
 ## Reporting issues
 
 Report bugs and request features in the [NineSync release tracker](https://github.com/sen-trie/nine-sync-release/issues/new/choose), which covers both the combined extension and the standalone add-ons.

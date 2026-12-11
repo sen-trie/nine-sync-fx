@@ -531,39 +531,65 @@ def retarget(obj, target, name, replacement, *, slot=0, scene=None):
         retarget_core(group, scene, obj, name, replacement)
 
 
-def remove(obj, target, *, slot=0, scene=None):
+def remove_materials(obj, slots, *, scene=None):
     _require_model(obj, scene or bpy.context.scene)
-    destination, wrapper, token = _current(obj, target, slot)
-    core = _core_node(wrapper, token).node_tree
-    vertex = core.get(VERTEX_CORE)
-    if target == MATERIAL:
+    materials, cores, vertices = set(), set(), {}
+    restorations = []
+    for slot in dict.fromkeys(slots):
+        destination, wrapper, token = _current(obj, MATERIAL, slot)
+        if wrapper is None:
+            raise FxUnsupported("The generated material node tree is missing.")
+        core = _core_node(wrapper, token).node_tree
         ref = _slot(obj, slot)
         original = destination.get(ORIGINAL)
-        link = destination["ninesync_fx_original_link"]
+        link = destination.get("ninesync_fx_original_link")
         if original is None:
             raise FxUnsupported("The override's original material is unavailable.")
+        if link not in {"DATA", "OBJECT"}:
+            raise FxUnsupported("The override's original slot link is unavailable.")
+        if link == "DATA" and obj.data.materials[slot] != original:
+            raise FxUnsupported("The underlying data slot changed. Restore its source material before removing.")
+        vertex = core.get(VERTEX_CORE)
         if vertex:
-            _vertex_wrapper, _vertex_node = vertex_node(obj, token)
-            if _vertex_node.node_tree != vertex:
+            _, node = vertex_node(obj, token)
+            if node.node_tree != vertex:
                 raise FxUnsupported("The material's vertex core connection changed.")
+            vertices[token] = vertex
+        restorations.append((ref, original, link))
+        materials.add(destination)
+        cores.add(core)
+
+    for ref, original, link in restorations:
         if link == "DATA":
-            if obj.data.materials[slot] != original:
-                raise FxUnsupported("The underlying data slot changed. Restore its source material before removing.")
             if ref.link == "OBJECT":
                 ref.material = None
                 ref.link = "DATA"
         else:
             ref.material = original
-        if vertex:
-            uninstall_vertex(obj, token)
+    for token in vertices:
+        uninstall_vertex(obj, token)
+    for destination in materials:
         _free(bpy.data.materials, destination)
-    else:
-        stage = next((node.node_tree for node in wrapper.nodes if node.get(STAGE_NODE) == token), None)
-        if stage and stage.get(TOKEN) == token and mme_tree_signature(stage) != stage.get("ninesync_fx_initial_stage"):
-            stage.use_fake_user = True
-        obj.modifiers.remove(destination)
-        _free(bpy.data.node_groups, wrapper)
-        if stage and stage.get(TOKEN) == token:
-            _free(bpy.data.node_groups, stage)
+    for core in cores:
+        _free(bpy.data.node_groups, core)
+    for vertex in set(vertices.values()):
+        _free(bpy.data.node_groups, vertex)
+
+
+def remove(obj, target, *, slot=0, scene=None):
+    if target == MATERIAL:
+        remove_materials(obj, (slot,), scene=scene)
+        return
+    _require_model(obj, scene or bpy.context.scene)
+    destination, wrapper, token = _current(obj, target, slot)
+    core = _core_node(wrapper, token).node_tree
+    vertex = core.get(VERTEX_CORE)
+    stage = next((node.node_tree for node in wrapper.nodes if node.get(STAGE_NODE) == token), None)
+    if stage and stage.get(TOKEN) == token and mme_tree_signature(stage) != stage.get("ninesync_fx_initial_stage"):
+        stage.use_fake_user = True
+    obj.modifiers.remove(destination)
+    _free(bpy.data.node_groups, wrapper)
+    if stage and stage.get(TOKEN) == token:
+        _free(bpy.data.node_groups, stage)
     _free(bpy.data.node_groups, core)
     _free(bpy.data.node_groups, vertex)

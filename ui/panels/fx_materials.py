@@ -9,7 +9,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from mathutils import Vector
 
 from ...common.constants import NINESYNC_CATEGORY
-from ...fx.errors import FxError
+from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
 from ...runtime.live_fx.analysis import MATERIAL
 from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, material_light_source
@@ -17,7 +17,7 @@ from ...runtime.live_fx.controllers import wire
 from ...runtime.live_fx.scene_inputs import (
     LIGHT_AUTO, LIGHT_LOCATION, LIGHT_ROTATION, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction,
 )
-from ...runtime.live_fx.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply
+from ...runtime.live_fx.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply, remove_materials
 from ...runtime.live_fx.vertex import VERTEX_CORE, VERTEX_NODE
 
 
@@ -647,6 +647,98 @@ class NINESYNC_FX_OT_select_material_slot(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _material_icon(material):
+    tree = material.node_tree if material else None
+    texture = tree.nodes.get("mmd_base_tex") if tree else None
+    preview = texture.image.preview_ensure() if texture and texture.image else None
+    return {"icon_value": preview.icon_id} if preview and preview.icon_id else {}
+
+
+def _converted_slots(obj):
+    for index, slot in enumerate(obj.material_slots):
+        material = slot.material
+        if material and material.get(TOKEN) and material.get(ORIGINAL):
+            core = _core(material)
+            yield index, material, core.get(SOURCE, "") if core else ""
+
+
+class NineSyncMMERemovalSlot(bpy.types.PropertyGroup):
+    index: IntProperty(min=0)
+    token: StringProperty()
+    selected: BoolProperty()
+
+
+class NINESYNC_FX_OT_remove_material_effect(bpy.types.Operator):
+    bl_idname = "ninesync_fx.remove_material_effect"
+    bl_label = "Remove Effect"
+    bl_description = "Restore the original materials in the selected slots"
+    bl_options = {"UNDO"}
+
+    source: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    mesh_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    slots: CollectionProperty(type=NineSyncMMERemovalSlot, options={"HIDDEN", "SKIP_SAVE"})
+
+    def _all_selected(self):
+        return bool(self.slots) and all(slot.selected for slot in self.slots)
+
+    def _select_all(self, selected):
+        for slot in self.slots:
+            slot.selected = selected
+
+    select_all: BoolProperty(name="Select All", get=_all_selected, set=_select_all, options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(obj and obj.type == "MESH" and obj.mode == "OBJECT" and not obj.library
+                    and not obj.override_library)
+
+    def invoke(self, context, event):
+        obj = context.active_object
+        self.mesh_name = obj.name
+        self.slots.clear()
+        for index, material, source in _converted_slots(obj):
+            if source == self.source and material.get(OWNER) == obj:
+                slot = self.slots.add()
+                slot.index, slot.token = index, material[TOKEN]
+                slot.name = material[ORIGINAL].name
+        if not self.slots:
+            self.report({"WARNING"}, "This mesh has no material slots using that effect.")
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(
+            self, width=480, title="Remove MME Effect", confirm_text="Remove Effect",
+        )
+
+    def draw(self, context):
+        layout = self.layout
+        if self.source:
+            layout.label(text=Path(self.source).name, icon="SHADERFX")
+        grid = layout.grid_flow(columns=3, row_major=True, even_columns=True, align=True)
+        for slot in self.slots:
+            row = grid.row(align=True)
+            row.prop(slot, "selected", text="")
+            row.label(text=slot.name, **_material_icon(bpy.data.materials.get(slot.name)))
+        layout.separator()
+        layout.prop(self, "select_all")
+
+    def execute(self, context):
+        obj = context.active_object
+        slots = [slot for slot in self.slots if slot.selected]
+        if not slots:
+            self.report({"INFO"}, "Select the materials to restore.")
+            return {"CANCELLED"}
+        try:
+            current = {index: material[TOKEN] for index, material, source in _converted_slots(obj)
+                       if source == self.source and material.get(OWNER) == obj}
+            if obj.name != self.mesh_name or any(current.get(slot.index) != slot.token for slot in slots):
+                raise FxUnsupported("The mesh or its material slots changed. Open Remove Effect again.")
+            remove_materials(obj, (slot.index for slot in slots), scene=context.scene)
+        except (FxError, RuntimeError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
     bl_idname = "NINESYNC_FX_PT_fx_materials"
     bl_label = "MME Materials"
@@ -668,12 +760,7 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
         row.operator("ninesync_fx.apply_effect", icon="SHADERFX")
         active = obj.active_material_index
         effects = {}
-        for index, slot in enumerate(obj.material_slots):
-            material = slot.material
-            if material is None or not material.get(TOKEN) or not material.get(ORIGINAL):
-                continue
-            core = _core(material)
-            source = core.get(SOURCE, "") if core else ""
+        for index, material, source in _converted_slots(obj):
             effects.setdefault(source, []).append((index, material))
         for source, materials in effects.items():
             box = layout.box()
@@ -695,6 +782,10 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
                     row = box.row()
                     row.alignment = "CENTER"
                     row.prop(group, "direction", text="")
+            remove_row = box.row()
+            remove_row.operator_context = "INVOKE_DEFAULT"
+            remove_row.operator(NINESYNC_FX_OT_remove_material_effect.bl_idname, icon="X").source = source
+            if group:
                 for parameter in group.parameters:
                     _draw_parameter(box, parameter)
             specific = box.box()
@@ -702,12 +793,8 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
             grid = specific.grid_flow(columns=3, row_major=True, even_columns=True, align=True)
             for index, material in materials:
                 original = material[ORIGINAL]
-                tree = original.node_tree
-                texture = tree.nodes.get("mmd_base_tex") if tree else None
-                preview = texture.image.preview_ensure() if texture and texture.image else None
-                icon = {"icon_value": preview.icon_id} if preview and preview.icon_id else {}
                 grid.operator(NINESYNC_FX_OT_select_material_slot.bl_idname, text=original.name,
-                              depress=index == active, **icon).slot = index
+                              depress=index == active, **_material_icon(original)).slot = index
             if any(index == active for index, _ in materials):
                 row = specific.row(align=True)
                 row.alignment = "CENTER"

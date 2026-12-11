@@ -192,6 +192,15 @@ class ModelEffectOptions(EffectSetup):
         return {"FINISHED"}
 
 
+class NINESYNC_FX_OT_cancel_material_confirmation(bpy.types.Operator):
+    bl_idname = "ninesync_fx.cancel_material_confirmation"
+    bl_label = "Cancel"
+    bl_options = {"INTERNAL"}
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
 class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, ImportHelper, _EffectMesh):
     bl_idname = "ninesync_fx.apply_effect"
     bl_label = "Apply Effect to Selected Mesh"
@@ -212,6 +221,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     confirmed_destination: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_object: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slot: IntProperty(options={"HIDDEN", "SKIP_SAVE"}, default=-1)
+    submit_material_dialog: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     needs_sun: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     camera_notice: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -226,6 +236,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             path = Path(self.filepath).name
             destination = self.confirmed_destination
             if destination == MATERIAL:
+                self.layout.label(text="Apply MME Effect")
+                self.layout.separator(type="LINE")
                 selection = "all material slots" if self.material_scope == "ALL" else "the active material slot"
                 self.layout.label(text=f"{path} will convert {selection} to MME FX.")
             elif destination == DEFORM:
@@ -241,17 +253,62 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             if self.needs_sun and not self.light and first_sun(context.scene) is None:
                 self.layout.prop(self, "create_sun")
             self.draw_setup(self.layout, context.scene)
+            if destination == MATERIAL:
+                self.draw_material_confirmation()
             return
         self.draw_effect_options(context)
         self.layout.prop(self, "units")
 
+    def draw_material_confirmation(self):
+        self.layout.separator()
+        buttons = self.layout.row(align=True)
+        buttons.operator_context = "EXEC_DEFAULT"
+        # Draw each action separately to control the order on Windows as well.
+        buttons.template_popup_confirm(NINESYNC_FX_OT_cancel_material_confirmation.bl_idname,
+                                       text="Cancel", cancel_text="", cancel_default=True)
+        confirm = buttons.template_popup_confirm(self.bl_idname, text="Apply Effect", cancel_text="")
+        confirm.submit_material_dialog = True
+        options = self.material_confirmation_options()
+        bindings = options.pop("setup_bindings")
+        for field, value in options.items():
+            setattr(confirm, field, value)
+        for binding in bindings:
+            item = confirm.setup_bindings.add()
+            item.name, item.object = binding["name"], binding["object"]
+
+    def material_confirmation_options(self):
+        options = {field: getattr(self, field) for field in (
+            "filepath", "units", "light", "slot", "material_scope", "force_rebuild", "confirmed_destination",
+            "confirmed_object", "confirmed_slot", "confirmation_deadline", "create_material_sun",
+            "material_light_available", "needs_sun", "create_sun", "camera_notice",
+        )}
+        options["setup_bindings"] = [{"name": item.name, "object": item.object} for item in self.setup_bindings]
+        return options
+
     def execute(self, context):
+        if self.submit_material_dialog:
+            options = self.material_confirmation_options()
+            window = context.window
+
+            def apply_after_popup():
+                with bpy.context.temp_override(window=window):
+                    try:
+                        bpy.ops.ninesync_fx.apply_effect("EXEC_DEFAULT", **options)
+                    except RuntimeError as error:
+                        # Blender already records the operator's error as a report.
+                        if not str(error).startswith("Error: "):
+                            raise
+
+            # Compilation can redraw the window. Let Blender close the popup first.
+            bpy.app.timers.register(apply_after_popup)
+            return {"CANCELLED"}
         obj = context.object
         path = bpy.path.abspath(self.filepath)
         confirmed = bool(self.confirmed_destination)
         if confirmed and self.file_confirmation_pending():
             return self.invoke_file_confirmation(context, title="Apply MME Effect",
-                                                 confirm_text="Apply Effect", width=480, from_browser=False)
+                                                 confirm_text="Apply Effect", width=480, from_browser=False,
+                                                 custom_buttons=self.confirmed_destination == MATERIAL)
         try:
             if confirmed:
                 if obj.name != self.confirmed_object or (self.confirmed_slot >= 0
@@ -278,7 +335,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.confirmed_object = obj.name
                 self.confirmed_slot = obj.active_material_index if self.material_scope == "ACTIVE" else -1
                 return self.invoke_file_confirmation(context, title="Apply MME Effect",
-                                                     confirm_text="Apply Effect", width=480)
+                                                     confirm_text="Apply Effect", width=480,
+                                                     custom_buttons=destination == MATERIAL)
         except (FxError, OSError, RuntimeError, ValueError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}

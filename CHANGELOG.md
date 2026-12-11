@@ -3,6 +3,7 @@
 ## 0.8.2
 
 - Revised descriptions for compositor assets and removed demo assets.
+- Added **Remove Effect** function for global passes.
 
 ## 0.8.1
 

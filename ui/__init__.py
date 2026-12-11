@@ -18,6 +18,7 @@ from .operators.library import (
 )
 from .operators.apply_effect import (
     NINESYNC_FX_OT_apply_effect,
+    NINESYNC_FX_OT_cancel_material_confirmation,
     NINESYNC_FX_OT_remove_effect,
     NINESYNC_FX_OT_retarget_fx_controller,
 )
@@ -29,7 +30,9 @@ from .panels.main import NINESYNC_FX_PT_main
 from .panels.fx_materials import (
     NineSyncMMEGlobalPass,
     NineSyncMMEParameter,
+    NineSyncMMERemovalSlot,
     NINESYNC_FX_OT_rebuild_fx_material,
+    NINESYNC_FX_OT_remove_material_effect,
     NINESYNC_FX_OT_select_material_slot,
     NINESYNC_FX_PT_fx_materials,
     NINESYNC_FX_PT_fx_pass,
@@ -49,6 +52,7 @@ CLASSES = (
     *SETUP_CLASSES,
     NineSyncMMEParameter,
     NineSyncMMEGlobalPass,
+    NineSyncMMERemovalSlot,
     NineSyncFXPreferences,
     NineSyncFXLink,
     NineSyncFXAccessory,
@@ -64,7 +68,9 @@ CLASSES = (
     NINESYNC_FX_OT_open_core_library,
     NINESYNC_FX_OT_assign_control,
     NINESYNC_FX_OT_apply_effect,
+    NINESYNC_FX_OT_cancel_material_confirmation,
     NINESYNC_FX_OT_remove_effect,
+    NINESYNC_FX_OT_remove_material_effect,
     NINESYNC_FX_OT_retarget_fx_controller,
     NINESYNC_FX_OT_rebuild_fx_material,
     NINESYNC_FX_OT_dismiss_skipped_pass_notice,

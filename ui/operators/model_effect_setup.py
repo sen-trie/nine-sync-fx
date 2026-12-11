@@ -80,19 +80,23 @@ TRANSIENT = {"HIDDEN", "SKIP_SAVE"}
 
 class EffectSetup:
     setup_bindings: CollectionProperty(type=NineSyncFXSetupBinding, options=TRANSIENT)
+    confirmation_deadline: StringProperty(options=TRANSIENT)
 
     def file_confirmation_pending(self):
-        return monotonic() < getattr(self, "_file_confirmation_deadline", 0.0)
+        return bool(self.confirmation_deadline) and monotonic() < float(self.confirmation_deadline)
 
-    def invoke_file_confirmation(self, context, *, title, confirm_text, width, from_browser=True):
+    def invoke_file_confirmation(self, context, *, title, confirm_text, width, from_browser=True,
+                                 custom_buttons=False):
         window = context.window
         if from_browser:
             delay = context.preferences.inputs.mouse_double_click_time / 1000.0
-            self._file_confirmation_deadline = monotonic() + delay
+            self.confirmation_deadline = str(monotonic() + delay)
         # Blender anchors property dialogs to the cursor. Position the dialog
         # independently of the chosen file and leave the pointer above the buttons.
         x, y = window.width // 2, window.height * 2 // 3
         window.cursor_warp(x, y)
+        if custom_buttons:
+            return context.window_manager.invoke_popup(self, width=width)
         result = context.window_manager.invoke_props_dialog(
             self, title=title, confirm_text=confirm_text, width=width, cancel_default=True,
         )

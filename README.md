@@ -23,13 +23,7 @@ For syncing accessories with MMD models, use PMM Bridge with [mmd_tools](https:/
 
 ## Shipped MME compositor assets
 
-NineSync FX automatically registers **NineSync MME Compositors** in Blender's Asset Browser when the add-on is enabled. The **NineSync** catalog collects the `NS_` compositor assets. The groups are stored in `mme_core.blend`, where the **Compositor** workspace sits alongside **Shader Nodes** and **Geometry Nodes**. Assets tagged **Sample Playback** contain packed demonstration frames.
-
-**Enable Compositor Groups** in the add-on preferences controls whether the bundled groups appear in Blender's asset editors. It's on by default. Blender remembers pinned Asset Shelf tabs separately. To hide a pinned **NineSync** tab, open the Compositor Asset Shelf's catalog menu and uncheck **NineSync** while the library is enabled.
-
-For **AutoLuminous Basic** or **Full**, connect a Color AOV or a separate image of the objects that should glow to **Emitter**. Full also accepts an optional previous-frame halo at **History**.
-
-In **PostBorder**, set a visible border and enable **Multiply**, **Subtract**, or **Add** to use **Blur Screen Blend** and **Blur Zoom**. Connect a **Foreground Mask** to protect foreground objects from the border. **Foreground Depth** can refine that mask when **Use Depth** is enabled.
+NineSync FX automatically registers **NineSync MME Compositors** in Blender's Asset Browser when the add-on is enabled. The **NineSync** catalog collects the `NS_` compositor assets. Look for `NS_Diffusion` and `NS_Highlight_Diffusion` as separate effects. The renamed assets list their original MME names in their descriptions. The groups are stored in `mme_core.blend`, where the **Compositor** workspace sits alongside **Shader Nodes** and **Geometry Nodes**. Effects use the incoming image and, where required, scene render passes or an explicitly supplied image texture.
 
 ## Inspecting an MME package
 

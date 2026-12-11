@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2
+
+- Revised descriptions for compositor assets and removed demo assets.
+
 ## 0.8.1
 
 - Added 54 MME compositor assets to Blender's Asset Browser. The library includes 36 live groups, such as AutoLuminous Basic and Full, plus 18 variants with packed sample playback.

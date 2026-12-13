@@ -7,6 +7,7 @@ from .. import hooks
 from ..accessories.clean import clean_accessory_objects
 from ..accessories.dependencies import fx_mmd_tools_available
 from ..accessories.mesh import x_importer_available
+from ..accessories.preview import apply_selection, preview_project
 from ..accessories.sync import (
     sync_accessories,
     sync_accessories_steps,
@@ -39,6 +40,12 @@ def post_sync_hook(ctx):
     for warning in result["warnings"]:
         log.warning("FX sync: %s", warning)
     return result["imported"]
+
+
+# Optional capabilities travel with the registered callback, including on reload.
+post_sync_hook.draws_project_import = True
+post_sync_hook.preview_project = preview_project
+post_sync_hook.apply_selection = apply_selection
 
 
 def guarded_steps(ctx):

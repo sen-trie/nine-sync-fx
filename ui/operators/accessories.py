@@ -8,6 +8,7 @@ from bpy.props import BoolProperty, CollectionProperty, FloatProperty, StringPro
 from bpy.types import Operator, OperatorFileListElement
 from bpy_extras.io_utils import ImportHelper
 
+from ... import hooks
 from ...accessories.standalone_import import import_plain_accessory, import_standalone_accessory, standalone_accessory
 from ...common.animation import iter_fcurves
 from ...common.constants import (
@@ -340,6 +341,9 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
 
 
 def menu_import_accessory(self, context):
+    core = hooks.registry().get("core") or {}
+    if hooks.compatible() and (draw := core.get("draw_project_import")):
+        draw(self, context)
     self.layout.operator(NINESYNC_FX_OT_import_accessory.bl_idname, text="MMD Accessory (.x)", icon="EMPTY_AXIS")
 
 

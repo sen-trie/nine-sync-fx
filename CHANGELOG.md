@@ -2,6 +2,7 @@
 
 ## 0.9.0
 
+- Automatically share compatible material vertex calculations across slots in the same mesh.
 - Show accessory import progress in the 3D viewport.
 - Apply FX materials to multiple meshes, add several compositor effects at once, and adjust more material lighting settings.
 - Preserve custom Geometry Nodes edits and reuse compatible passes during rebuilds.

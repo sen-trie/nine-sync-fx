@@ -71,6 +71,8 @@ def register_hooks():
 # relinks outdated settings.
 @bpy.app.handlers.persistent
 def mme_load_handler(*_args):
+    from .runtime.live_fx.targets import reconcile_slots
+    reconcile_slots(bpy.data.objects)
     register_hooks()
     _mme_runtimes.clear()
     mme_sample_cache.clear()
@@ -116,6 +118,10 @@ def mme_param_watch(scene, depsgraph=None):
         return
     if bpy.app.is_job_running("RENDER"):
         return
+    from .runtime.live_fx.targets import reconcile_slots
+    objects = [update.id.original for update in depsgraph.updates
+               if isinstance(update.id, bpy.types.Object) and update.id.type == "MESH"]
+    reconcile_slots(objects)
     # A native bone rename can update only the affected node-tree paths,
     # without an armature update in this callback. Retry owned invalid drivers
     # after any update; valid drivers and unresolved sources are left alone.
@@ -158,8 +164,10 @@ def remove_handlers():
 # One-shot timer after registration: update the shared library, then relink if the scene still has outdated
 # settings.
 def startup_check():
+    from .runtime.live_fx.targets import reconcile_slots
     from .ui.panels.fx_materials import initialize_shared_passes, route_mmd_material_panels
 
+    reconcile_slots(bpy.data.objects)
     route_mmd_material_panels()
     initialize_shared_passes(bpy.context)
     mme_library_sync()

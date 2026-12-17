@@ -9,6 +9,7 @@ from uuid import uuid4
 import bpy
 
 from ...common.digest import digest
+from ...common.log import log
 from ...fx.errors import FxUnsupported
 from ...nodes.core_library import group_batch
 from ...nodes.material_compile import mme_tree_signature
@@ -23,11 +24,12 @@ from .controllers import binding_diagnostics, retarget as retarget_core, saved_b
 from .images import batch_signatures, discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
 from .material_templates import MaterialTemplate, template_inputs
+from .vertex_batch import edits, prepare_edit, refresh, sync_layout
 from .node_library import discard_groups, owned_children
 from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction
 from .vertex import (
     VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node,
-    install as install_vertex, uninstall as uninstall_vertex, uninstall_slots,
+    install as install_vertex, uninstall as uninstall_vertex, uninstall_slots, slot_label, slot_selector,
 )
 
 
@@ -136,16 +138,79 @@ def _source_image(material, explicit):
     return next(iter(images)) if len(images) == 1 else None
 
 
+def _reconcile_slot(obj, material, index):
+    if material.get(OWNER) != obj:
+        raise FxUnsupported("The selected override belongs to a different object.")
+    if material.users - int(material.use_fake_user) > 1:
+        if sum(slot.material == material for slot in obj.material_slots) > 1:
+            raise FxUnsupported("The same FX override appears in multiple material slots.")
+        raise FxUnsupported("The FX output is shared. Make its destination independent before updating.")
+    if material.get("ninesync_fx_slot") == index:
+        return
+    token = material[TOKEN]
+    if not material.node_tree:
+        raise FxUnsupported("The generated material node tree is missing.")
+    core = _core_node(material.node_tree, token).node_tree
+    vertex = core.get(VERTEX_CORE)
+    if vertex:
+        wrapper, node = vertex_node(obj, token)
+        if node.node_tree != vertex or vertex.get(TOKEN) != token:
+            raise FxUnsupported("The material's vertex core connection changed.")
+        if core.users > 1 or vertex.users > 2:
+            raise FxUnsupported("The material's generated core is shared.")
+        selector = slot_selector(vertex)
+        if selector is None:
+            raise FxUnsupported("The generated material index comparison is missing or modified.")
+        selector.inputs[1].default_value = index
+        vertex["ninesync_fx_slot"] = index
+        node.label = slot_label(vertex)
+        vertex.update_tag()
+        wrapper.update_tag()
+    material["ninesync_fx_slot"] = index
+    material.update_tag()
+    obj.update_tag(refresh={"DATA"})
+
+
+_slot_warnings = {}
+
+
+def reconcile_slots(objects):
+    """Repair moved overrides without recompiling or replacing user shader nodes."""
+    for obj in objects:
+        if obj.type != "MESH" or obj.library or obj.override_library or obj.mode != "OBJECT":
+            continue
+        warnings = set()
+        try:
+            changed = sync_layout(obj) or obj.session_uid in _slot_warnings
+        except FxUnsupported as error:
+            log.warning("Cannot restore FX on %s: %s", obj.name, error)
+            continue
+        for index, slot in enumerate(obj.material_slots):
+            material = slot.material
+            if not material or not material.get(TOKEN):
+                continue
+            try:
+                _reconcile_slot(obj, material, index)
+            except FxUnsupported as error:
+                warning = (material.name, str(error))
+                if warning not in warnings and warning not in _slot_warnings.get(obj.session_uid, ()):
+                    log.warning("Cannot reconcile FX on %s / %s: %s", obj.name, *warning)
+                warnings.add(warning)
+        if warnings:
+            _slot_warnings[obj.session_uid] = warnings
+        else:
+            _slot_warnings.pop(obj.session_uid, None)
+            if changed:
+                refresh(obj)
+
+
 def _validate_material(obj, slot, index):
     material = slot.material
     if material is None:
         raise FxUnsupported("The selected slot has no source material.")
     if not material.get(TOKEN):
         return material, None
-    if material.get(OWNER) != obj:
-        raise FxUnsupported("The selected override belongs to a different object.")
-    if material.get("ninesync_fx_slot") != index:
-        raise FxUnsupported("The overridden slot moved. Remove its override before applying the new subset.")
+    _reconcile_slot(obj, material, index)
     original = material.get(ORIGINAL)
     if original is None:
         raise FxUnsupported("The override's original material is unavailable.")
@@ -258,7 +323,8 @@ def material_batch():
     token = batch_signatures.set({})
     templates = {}
     try:
-        yield templates
+        with edits():
+            yield templates
     finally:
         templates.clear()
         batch_signatures.reset(token)
@@ -266,6 +332,7 @@ def material_batch():
         discard_unused()
 
 
+@edits()
 @group_batch()
 def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, image=None, light=None,
           modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None,
@@ -290,6 +357,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     explicit_image = image
     if target == MATERIAL:
         selected_slot = _slot(obj, slot)
+        prepare_edit(obj)
         original, existing = _validate_material(obj, selected_slot, slot)
         wrapper = existing.node_tree if existing else None
         image = _source_image(original, image)
@@ -562,9 +630,12 @@ def inspect_bindings(obj, target, *, slot=0, scene=None):
     return result
 
 
+@edits()
 def retarget(obj, target, name, replacement, *, slot=0, scene=None):
     scene = scene or bpy.context.scene
     _require_model(obj, scene)
+    if target == MATERIAL:
+        prepare_edit(obj)
     if name.lower() == "(offscreenowner)":
         raise FxUnsupported("The effect specialist supplies (OffscreenOwner). Update the pass context to change it.")
     destination, wrapper, token = _current(obj, target, slot)
@@ -589,8 +660,10 @@ def retarget(obj, target, name, replacement, *, slot=0, scene=None):
         retarget_core(group, scene, obj, name, replacement)
 
 
+@edits()
 def remove_materials(obj, slots, *, scene=None):
     _require_model(obj, scene or bpy.context.scene)
+    prepare_edit(obj)
     materials, cores, vertices = set(), set(), {}
     restorations = []
     for slot in dict.fromkeys(slots):

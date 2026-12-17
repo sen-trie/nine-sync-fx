@@ -1,5 +1,6 @@
 """Apply, update and remove FX on an existing Blender mesh."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 from math import isfinite
@@ -9,16 +10,25 @@ import bpy
 
 from ...common.digest import digest
 from ...fx.errors import FxUnsupported
+from ...nodes.core_library import group_batch
 from ...nodes.material_compile import mme_tree_signature
 from ...nodes.library_store import mme_group_closure
 from .analysis import DEFORM, MATERIAL, analyze
-from .compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, MANUAL_LIGHT, compile_core, validate_base_image, is_mmd_material, has_sphere_map
+from .compiler import (
+    DEFAULT_LIGHT_DIRECTION, LIGHT_ATTRIBUTES, LIGHT_INPUTS, LIGHT_VECTOR, MANUAL_LIGHT,
+    bind_light_attribute, light_inputs,
+    compile_core, has_sphere_map, is_mmd_material, remove_light_attribute, validate_base_image,
+)
 from .controllers import binding_diagnostics, retarget as retarget_core, saved_bindings
-from .images import discard_unused, views_current
+from .images import batch_signatures, discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
+from .material_templates import MaterialTemplate, template_inputs
 from .node_library import discard_groups, owned_children
 from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction
-from .vertex import VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node, install as install_vertex, uninstall as uninstall_vertex
+from .vertex import (
+    VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node,
+    install as install_vertex, uninstall as uninstall_vertex, uninstall_slots,
+)
 
 
 OWNER = "ninesync_fx_owner"
@@ -28,7 +38,7 @@ CORE_NODE = "ninesync_fx_core_node"
 STAGE_NODE = "ninesync_fx_edit_node"
 SOURCE = "ninesync_fx_source"
 SIGNATURE = "ninesync_fx_signature"
-PROFILE = 32
+PROFILE = 34
 AUTO = "AUTO"
 
 
@@ -241,8 +251,25 @@ def _new_deformer(obj, core, token, modifier_index):
     return mod
 
 
+@contextmanager
+def material_batch():
+    """Retain temporary math helpers until all slots have finished compiling."""
+    prior_groups = set(bpy.data.node_groups)
+    token = batch_signatures.set({})
+    templates = {}
+    try:
+        yield templates
+    finally:
+        templates.clear()
+        batch_signatures.reset(token)
+        discard_groups(set(bpy.data.node_groups) - prior_groups)
+        discard_unused()
+
+
+@group_batch()
 def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, image=None, light=None,
-          modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None):
+          modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None,
+          templates=None):
     """Apply one target. Material slots and optional modifier positions are zero-based."""
     scene = scene if scene is not None else bpy.context.scene
     if target == AUTO:
@@ -316,6 +343,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     node = _core_node(wrapper, token) if existing else None
     old = node.node_tree if node else None
     old_vertex = old.get(VERTEX_CORE) if old else None
+    old_attributes = [old.get(name) for name in LIGHT_ATTRIBUTES] if old else []
     vertex_wrapper = vertex_group_node = None
     if old_vertex:
         vertex_wrapper, vertex_group_node = vertex_node(obj, token)
@@ -352,9 +380,10 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     interpolation = target == MATERIAL and (is_mmd_material(original) if interpolate_vertices is None else interpolate_vertices)
     if facts.loops and target == MATERIAL and not interpolation:
         raise FxUnsupported("Material instance loops require the vertex interpolation stage.")
+    morphs = morph_signature(obj, original)
     signature = digest([PROFILE, bpy.app.version, facts.signature, facts.technique.name, pass_type, flags, sphere_mode, source_images,
                         pass_context.signature if pass_context else None,
-                        morph_signature(obj, original), interpolation, tuple(image.size) if image else (),
+                        morphs, interpolation, tuple(image.size) if image else (),
                         scene.render.engine if target == MATERIAL and facts.texture_writers else None,
                         target, slot if target == MATERIAL else 0,
                         units, tuple(layer.name for layer in obj.data.uv_layers), colors.name if colors else ""])
@@ -372,9 +401,18 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             warnings = tuple(filter(None, old.get("ninesync_fx_warnings", "").splitlines()))
             return Result(existing, old, "PARTIAL" if warnings else "SUPPORTED", warnings, False)
 
+    template = template_key = None
+    if (templates is not None and batch_signatures.get() is not None and interpolation
+            and not existing and not force_rebuild
+            and not explicit_image and not used_bindings and not pass_context and not facts.controller_refs
+            and not facts.texture_writers and not facts.loops and flags["UseToon"] and original.node_tree
+            and morphs == digest([])):
+        template_key, images = template_inputs(facts, obj, scene, light, units, flags, sphere_mode, original, image)
+        template = templates.get(template_key)
+
     kind = "ShaderNodeTree" if target == MATERIAL else "GeometryNodeTree"
-    prior_groups = set(bpy.data.node_groups)
-    core = bpy.data.node_groups.new(f"MME FX Core | {facts.path.stem}", kind)
+    prior_groups = set(bpy.data.node_groups) if batch_signatures.get() is None else None
+    core = template.core.copy() if template else bpy.data.node_groups.new(f"MME FX Core | {facts.path.stem}", kind)
     core[TOKEN] = token
     vertex = None
     light_material = existing if target == MATERIAL else None
@@ -394,16 +432,20 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 light_material[MANUAL_LIGHT] = False
                 added_light_controls = True
         if interpolation:
-            vertex = bpy.data.node_groups.new(f"MME FX Vertices | {facts.path.stem}", "GeometryNodeTree")
+            vertex = (template.core[VERTEX_CORE].copy() if template else
+                      bpy.data.node_groups.new(f"MME FX Vertices | {facts.path.stem}", "GeometryNodeTree"))
             vertex[TOKEN] = token
             vertex["ninesync_fx_slot"] = slot
             stage = vertex_stage(obj)
             if stage and obj.modifiers.find(stage.name) != len(obj.modifiers) - 1:
                 raise FxUnsupported("Place the material vertex-input stage after the model's other modifiers.")
             vertex[VERTEX_NAMESPACE] = stage.node_group[VERTEX_NAMESPACE] if stage else token
-        warnings = compile_core(core, target, facts, obj, scene, original, image, used_bindings, units, light,
-                                vertex_tree=vertex, attribute_prefix="nsfx_" + vertex[VERTEX_NAMESPACE] + "_" if vertex else None,
-                                vertex_slot=slot, pass_context=pass_context, light_material=light_material)
+        if template:
+            warnings = template.bind(core, vertex, original, light_material, images, slot)
+        else:
+            warnings = compile_core(core, target, facts, obj, scene, original, image, used_bindings, units, light,
+                                    vertex_tree=vertex, attribute_prefix="nsfx_" + vertex[VERTEX_NAMESPACE] + "_" if vertex else None,
+                                    vertex_slot=slot, pass_context=pass_context, light_material=light_material)
         if (vertex and not vertex.get("ninesync_fx_vertex_attributes")
                 and not vertex.get("ninesync_fx_vertex_deforms") and not vertex.get("ninesync_fx_instance_loops")):
             _free(bpy.data.node_groups, vertex)
@@ -441,6 +483,15 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             mode = light_material.get(LIGHT_TRANSFORM, LIGHT_AUTO) if light_material else LIGHT_AUTO
             core["ninesync_fx_uses_light_rotation"] = light_uses_rotation(light, mode)
         core["ninesync_fx_warnings"] = "\n".join(warnings)
+        for attribute in LIGHT_ATTRIBUTES:
+            if attribute in core:
+                key = core[attribute]
+                if any(getattr(n, "attribute_name", None) == key for n in core.nodes):
+                    bind_light_attribute(obj, key, light_material, light)
+                else:
+                    del core[attribute]
+        if target == MATERIAL and not template:
+            core[LIGHT_INPUTS] = " ".join(sorted(light_inputs(core, vertex)))
         if vertex:
             if old_vertex:
                 _swap_core(vertex_wrapper, vertex_group_node, vertex)
@@ -468,7 +519,11 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             uninstall_vertex(obj, token)
         if old_vertex:
             _free(bpy.data.node_groups, old_vertex)
+        for key in old_attributes:
+            remove_light_attribute(obj, key)
     except Exception:
+        for attribute in LIGHT_ATTRIBUTES:
+            remove_light_attribute(obj, core.get(attribute))
         if inserted:
             uninstall_vertex(obj, token)
         if swapped:
@@ -482,8 +537,11 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             del light_material[MANUAL_LIGHT]
         raise
     finally:
-        discard_groups(set(bpy.data.node_groups) - prior_groups)
-        discard_unused()
+        if prior_groups is not None:
+            discard_groups(set(bpy.data.node_groups) - prior_groups)
+            discard_unused()
+    if template_key is not None and template_key not in templates:
+        templates[template_key] = MaterialTemplate.capture(core, original, existing, images, warnings)
     return Result(existing, core, "PARTIAL" if warnings else "SUPPORTED", warnings, True)
 
 
@@ -566,14 +624,44 @@ def remove_materials(obj, slots, *, scene=None):
                 ref.link = "DATA"
         else:
             ref.material = original
-    for token in vertices:
-        uninstall_vertex(obj, token)
-    for destination in materials:
-        _free(bpy.data.materials, destination)
+    uninstall_slots(obj, vertices)
     for core in cores:
-        _free(bpy.data.node_groups, core)
-    for vertex in set(vertices.values()):
-        _free(bpy.data.node_groups, vertex)
+        for attribute in LIGHT_ATTRIBUTES:
+            remove_light_attribute(obj, core.get(attribute))
+    # Release owners before their dependencies. Shared helpers and images
+    # need only one orphan check after all slots have been restored.
+    # After restoring a single slot its whole private chain can usually
+    # be released in one Blender operation. Extra users require the staged
+    # path below. The core is referenced by the material group node and
+    # the optional vertex tree by the core's VERTEX_CORE property.
+    if len(restorations) == 1:
+        material, = materials
+        core, = cores
+        vertex = core.get(VERTEX_CORE)
+        if not material.users and core.users == 1 and (not vertex or vertex.users == 1):
+            helpers = owned_children(core)
+            garbage = [material, core]
+            if vertex:
+                helpers.update(owned_children(vertex))
+                garbage.append(vertex)
+            bpy.data.batch_remove(garbage)
+            discard_groups(helpers)
+            discard_unused()
+            return
+    helpers = set()
+    for blocks in (materials, cores, set(vertices.values())):
+        unused = [block for block in blocks if not block.users]
+        if unused:
+            if blocks is not materials:
+                for tree in unused:
+                    helpers.update(owned_children(tree))
+            if len(unused) == 1:
+                collection = bpy.data.materials if blocks is materials else bpy.data.node_groups
+                collection.remove(unused[0])
+            else:
+                bpy.data.batch_remove(unused)
+    discard_groups(helpers)
+    discard_unused()
 
 
 def remove(obj, target, *, slot=0, scene=None):

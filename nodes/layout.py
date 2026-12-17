@@ -1,4 +1,5 @@
 from collections import defaultdict
+from functools import lru_cache
 import math
 from statistics import median
 
@@ -12,6 +13,12 @@ def mme_prune_tree(tree, output=None):
         output = next((n for n in tree.nodes if n.bl_idname in ("ShaderNodeOutputMaterial", "NodeGroupOutput")), None)
     if output is None:
         return
+    keep = upstream_names(tree, output)
+    for node in [n for n in tree.nodes if n.name not in keep and n.bl_idname != "NodeFrame"]:
+        tree.nodes.remove(node)
+
+
+def upstream_names(tree, output):
     upstream = {}
     for link in tree.links:
         upstream.setdefault(link.to_node.name, set()).add(link.from_node.name)
@@ -23,8 +30,7 @@ def mme_prune_tree(tree, output=None):
             continue
         keep.add(name)
         stack.extend(upstream.get(name, ()))
-    for node in [n for n in tree.nodes if n.name not in keep and n.bl_idname != "NodeFrame"]:
-        tree.nodes.remove(node)
+    return keep
 
 
 MME_NODE_HEIGHTS = {
@@ -246,28 +252,39 @@ def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_po
     widths = [node.width for node in nodes]
     edges = [(ids[l.from_node], ids[l.to_node], ports[ids[l.from_node]].get(l.from_socket, 38),
               ports[ids[l.to_node]].get(l.to_socket, 38)) for l in tree.links]
+    best = _compact_positions(tuple(widths), tuple(heights), tuple(edges), refine_columns, align_ports)
+    if best is None:
+        mme_layout(tree, block_of, labels)
+        return
+    for node, (x, y) in zip(nodes, best):
+        node.location = x, -y
+
+
+@lru_cache(maxsize=32)
+def _compact_positions(widths, heights, edges, refine_columns, align_ports):
+    """Cache only numeric geometry. No Blender IDs or socket references survive."""
+    count = len(widths)
     before, after = defaultdict(list), defaultdict(list)
-    pending = [0] * len(nodes)
+    pending = [0] * count
     for a, b, start, end in edges:
         before[b].append((a, start - end))
         after[a].append((b, end - start))
         pending[a] += 1
     ready = [i for i, remaining in enumerate(pending) if remaining == 0]
-    depth = [0] * len(nodes)
+    depth = [0] * count
     for i in ready:
         for upstream, _ in before[i]:
             depth[upstream] = max(depth[upstream], depth[i] + 1)
             pending[upstream] -= 1
             if not pending[upstream]:
                 ready.append(upstream)
-    if len(ready) != len(nodes):
-        mme_layout(tree, block_of, labels)
-        return
+    if len(ready) != count:
+        return None
     layers = defaultdict(list)
     for i, column in enumerate(depth):
         layers[column].append(i)
     columns = [layers[column] for column in sorted(layers, reverse=True)]
-    xs, ys = [0] * len(nodes), [0] * len(nodes)
+    xs, ys = [0] * count, [0] * count
     x = 0
     for column in columns:
         top = 0
@@ -296,10 +313,9 @@ def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_po
     if refine_columns and len(edges) <= 450:
         best = _refine_columns(best, columns, heights, wire_score)
     if align_ports and len(edges) <= 450:
-        neighbors = [before[node] + after[node] for node in range(len(nodes))]
+        neighbors = [before[node] + after[node] for node in range(count)]
         best = _align_column_ports(best, columns, heights, wire_score, neighbors)
-    for node, (x, y) in zip(nodes, best):
-        node.location = x, -y
+    return tuple(best)
 
 
 # Places nodes without overlaps. Nodes created for the same HLSL statement form a block; blocks are ordered

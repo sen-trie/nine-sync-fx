@@ -1,7 +1,9 @@
 """Feed existing model inputs to the shared FX interpreter and node backends."""
 
 import json
+import re
 from pathlib import Path
+from uuid import uuid4
 
 import bpy
 
@@ -25,7 +27,10 @@ from .scene_inputs import (
     LIGHT_AUTO, LIGHT_TRANSFORM, SceneCameraRequired, camera_projection, light_direction_source,
     view_matrix, world_matrix, world_position,
 )
-from .controllers import AXES, CONTROL_DATA, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource, DriverExpression, resolve, wire, wire_time
+from .controllers import (
+    AXES, CONTROL_DATA, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource,
+    DriverExpression, resolve, wire, wire_expression, wire_time,
+)
 
 
 MATERIAL_PATHS = {
@@ -40,6 +45,54 @@ LIGHT_VECTOR = "ninesync_mme_light_direction"
 MANUAL_LIGHT = "ninesync_mme_manual_light"
 DEFAULT_LIGHT_DIRECTION = (.5, -.5, -1.0)
 LIVE_LIGHT = "ninesync_fx_live_light"
+LIGHT_ATTRIBUTE = "ninesync_fx_light_attribute"
+LIGHT_COLOR_ATTRIBUTE = "ninesync_fx_light_color_attribute"
+LIGHT_ATTRIBUTES = (LIGHT_ATTRIBUTE, LIGHT_COLOR_ATTRIBUTE)
+LIGHT_INPUTS = "ninesync_fx_light_inputs"
+_LIGHT_KEY = re.compile(r"nsfx_light_(?:color_)?[0-9a-f]{32}")
+
+
+def light_inputs(core, vertex):
+    """Only advertise light semantics that survived graph pruning."""
+    fields = set()
+    if LIGHT_ATTRIBUTE in core:
+        fields.add("direction")
+    if LIGHT_COLOR_ATTRIBUTE in core:
+        fields.add("color")
+    for tree in (core, vertex):
+        if tree:
+            for node in tree.nodes:
+                binding = node.get(LIVE_LIGHT)
+                if binding:
+                    fields.add(binding[0])
+    return fields
+
+
+def bind_light_attribute(obj, key, material, light):
+    """Keep per-slot overrides independent, including when meshes share data."""
+    if not isinstance(key, str) or not _LIGHT_KEY.fullmatch(key):
+        raise FxUnsupported("Invalid light attribute. Rebuild the material effect.")
+    color = key.startswith("nsfx_light_color_")
+    if key not in obj:
+        obj[key] = [154.0 / 255.0] * 3 if color else list(DEFAULT_LIGHT_DIRECTION)
+    path = f'["{key}"]'
+    for i in range(3):
+        obj.driver_remove(path, i)
+        if color:
+            source = material_light_source(material, light, "color", i)
+            if isinstance(source, float):
+                obj[key][i] = source
+                continue
+            source = DriverExpression((("channel", source),), "channel")
+        else:
+            source = material_light_source(material, light, "direction", i)
+        wire_expression(obj.driver_add(path, i).driver, source)
+
+
+def remove_light_attribute(obj, key):
+    if isinstance(key, str) and _LIGHT_KEY.fullmatch(key) and key in obj:
+        obj.driver_remove(f'["{key}"]')
+        del obj[key]
 
 
 def material_light_source(material, light, kind, index):
@@ -109,11 +162,13 @@ class ModelInputs:
         self.units = units
         self.light = light
         self.light_material = None
+        self.light_attributes = {}
         self.pass_context = pass_context
         self.stage = "vs"
         self.projections = set()
         self.unavailable = {}
         self.pending = {}
+        self.transform_inputs = {}
         self.pending_inputs = []
         self.controls = {}
         self.control_values = {}
@@ -135,29 +190,57 @@ class ModelInputs:
         self.projection_camera_error = None
 
     def driven(self, label, source):
+        # Object and camera matrices can feed multiple semantics in one
+        # stage. Keep retargetable controller and light inputs independent.
+        transform = isinstance(source, DriverSource) and (
+            source.path.startswith("matrix_world[") or source.axis and source.transform == "LOC")
+        if transform and source in self.transform_inputs:
+            return self.transform_inputs[source]
         node = self.backend.new("ShaderNodeValue")
         node.label = label
         self.pending[node.name] = source
-        return MmeSock(node.outputs[0])
+        result = MmeSock(node.outputs[0])
+        if transform:
+            self.transform_inputs[source] = result
+        return result
 
     def pack_transform_drivers(self):
         """Drive an existing vector's components without intermediate Value nodes."""
         B = self.backend
+        # Socket.links scans the entire tree on each lookup. Index fan-out once.
+        outgoing = {}
+        for link in B.links:
+            socket = link.from_socket
+            outgoing[socket] = None if socket in outgoing else link
         for name, source in list(self.pending.items()):
             if not isinstance(source, DriverSource) or not (
                     source.path.startswith("matrix_world[") or source.axis and source.transform == "LOC"):
                 continue
             node = B.nodes.get(name)
-            if node is None or node.keys() or len(node.outputs[0].links) != 1:
+            if node is None or node.keys():
                 continue
-            link = node.outputs[0].links[0]
-            if link.to_node.bl_idname != "ShaderNodeCombineXYZ":
+            link = outgoing.get(node.outputs[0])
+            if link is None or link.to_node.bl_idname != "ShaderNodeCombineXYZ":
                 continue
             self.pending_inputs.append((link.to_node.name, link.to_socket.identifier, source))
             B.links.remove(link)
             del self.pending[name]
 
     def material_light_value(self, label, kind, index):
+        # Driving node sockets invalidates every bound EEVEE material on each
+        # transform. Object attributes update without rebuilding those shaders.
+        # Geometry Nodes still needs field inputs for real vertex lighting.
+        B = self.backend
+        if B.tree_tag == "SH":
+            if kind not in self.light_attributes:
+                color = kind == "color"
+                node = B.new("ShaderNodeAttribute")
+                node.attribute_type = "OBJECT"
+                node.attribute_name = ("nsfx_light_color_" if color else "nsfx_light_") + uuid4().hex
+                node.label = "Light color" if color else "World light direction"
+                self.light_attributes[kind] = B.split_vector(MmeSock(node.outputs["Vector"]))
+                B.tree[LIGHT_COLOR_ATTRIBUTE if color else LIGHT_ATTRIBUTE] = node.attribute_name
+            return self.light_attributes[kind][index]
         value = self.driven(label, material_light_source(self.light_material, self.light, kind, index))
         value.socket.node[LIVE_LIGHT] = (kind, str(index))
         return value

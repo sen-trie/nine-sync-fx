@@ -1,16 +1,91 @@
 """Verify Blender Undo and Redo through the Apply Effect operator."""
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from t_live_fx_converters import MATERIAL, TOON, add_empty, make_model, set_scene
 import ninesync_fx
-from ninesync_fx.runtime.live_fx.targets import CORE_NODE, SOURCE
-from ninesync_fx.ui.operators.apply_effect import material_supports_light_object
+from ninesync_fx.runtime.live_fx.targets import CORE_NODE, SOURCE, remove_materials
+from ninesync_fx.ui.operators.apply_effect import NINESYNC_FX_OT_apply_effect, material_supports_light_object
+from ninesync_fx.ui.panels import fx_materials
+
+
+def check_pass_panel(mesh, group):
+    mesh.active_material_index = 1
+    layout = MagicMock()
+    for method in ("box", "column", "row", "grid_flow"):
+        getattr(layout, method).return_value = layout
+    panel = SimpleNamespace(layout=layout)
+    with patch.object(fx_materials, "_material_icon", return_value={}) as preview:
+        group.show_specific = False
+        fx_materials.NINESYNC_FX_PT_fx_materials.draw(panel, bpy.context)
+        layout.grid_flow.assert_not_called()
+        preview.assert_not_called()
+        layout.reset_mock()
+        group.show_specific = True
+        fx_materials.NINESYNC_FX_PT_fx_materials.draw(panel, bpy.context)
+        labels = {call.kwargs.get("text") for call in layout.mock_calls}
+        assert {"Rebuild FX", "Remove Specific Pass", "Diffuse"} <= labels
+        assert not {"Ambient", "Specular", "Shininess", "Light Color (Shared)"}.intersection(labels)
+        group.show_specific = False
+    print("PASS UI-01 Collapsed grid skips previews and expanded controls follow active FX inputs", flush=True)
+
+
+def check_multi_mesh():
+    op = NINESYNC_FX_OT_apply_effect
+    context = bpy.context
+    scene = set_scene()
+    mesh, _, original, sibling = make_model(scene)
+    sibling.hide_viewport = False
+    context.view_layer.update()
+    sibling.select_set(True)
+    mesh.select_set(True)
+    mesh.active_material_index = sibling.active_material_index = 1
+    other = add_empty(scene, "MME Control", (0.5, 0, 0))
+    other.select_set(True)
+    targets = op.mesh_selection(context)
+    assert [name for name, _ in targets] == [mesh.name, sibling.name]
+    layout = MagicMock()
+    picker = SimpleNamespace(layout=layout, mesh_names=lambda ctx: targets)
+    op.draw_meshes(picker, context)
+    assert [call.kwargs["text"] for call in layout.column.return_value.label.call_args_list][1:] == [
+        mesh.name, sibling.name]
+    args = dict(target=MATERIAL, material_scope="ACTIVE", object_scope="SELECTED",
+                picker_meshes=json.dumps(targets))
+    sibling.select_set(False)
+    try:
+        bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), **args)
+    except RuntimeError as error:
+        assert "selected meshes changed" in str(error), error
+    else:
+        raise AssertionError("Stale selection accepted")
+    assert mesh.material_slots[1].material == original[1]
+    sibling.select_set(True)
+    assert bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), **args) == {"FINISHED"}
+    pair = (mesh, sibling)
+    overrides = [obj.material_slots[1].material for obj in pair]
+    assert len(set(overrides)) == 2 and original[1] not in overrides
+    assert all(obj.material_slots[0].material == original[0] for obj in pair)
+    assert mesh.data.materials[1] == original[1]
+    with TemporaryDirectory(prefix="ninesync_swap_") as directory:
+        replacement = Path(directory) / "alternate.fx"
+        replacement.write_text(TOON.read_text().replace("base.rgb *", "0.25 * base.rgb *"))
+        assert bpy.ops.ninesync_fx.apply_effect(filepath=str(replacement), **args) == {"FINISHED"}
+        for obj, mat in zip(pair, overrides):
+            assert obj.material_slots[1].material == mat
+            core, = [node.node_tree for node in mat.node_tree.nodes if node.get(CORE_NODE)]
+            assert Path(core[SOURCE]) == replacement.resolve()
+        for obj in pair:
+            remove_materials(obj, [1])
+            assert obj.material_slots[1].material == original[1] and obj.material_slots[1].link == "DATA"
+    print("PASS U-02 Multi-mesh picker, stale selection, independent shader swap and removal", flush=True)
 
 
 def run():
@@ -51,6 +126,7 @@ def run():
     previous = mesh.material_slots[1].material
     core, = [node.node_tree for node in previous.node_tree.nodes if node.get(CORE_NODE)]
     assert mesh.ninesync_mme_passes[core[SOURCE]].light == existing_sun
+    check_pass_panel(mesh, mesh.ninesync_mme_passes[core[SOURCE]])
     assert bpy.ops.ed.undo_push(message="Model with existing Sun") == {"FINISHED"}
     assert bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), target=MATERIAL, slot=1,
                                            create_material_sun=True) == {"FINISHED"}
@@ -85,6 +161,7 @@ def run():
     local_core, = [node.node_tree for node in local.node_tree.nodes if node.get(CORE_NODE)]
     assert local_core["ninesync_fx_light"] == local.ninesync_mme_light_object
     assert local.ninesync_mme_light_object != shared.light
+    check_multi_mesh()
     print("PASS U-01 Sun creation updates shared or independent light bindings and is undoable", flush=True)
 
 

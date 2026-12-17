@@ -9,6 +9,7 @@ from ...fx.errors import FxUnsupported
 from ...fx.types import fx_count, fx_is_numeric
 from ...nodes.backend_geo import MmeGeoBackend
 from ...nodes.socket import MmeSock
+from .controllers import DriverSource
 from .node_math import resolved_intrinsic, resolved_spatial_math
 from .position import PositionExec, is_passthrough
 
@@ -80,6 +81,23 @@ def install(obj, core, token):
         raise
 
 
+def uninstall_slots(obj, tokens):
+    """Drop a whole generated stage without reconnecting every intermediate slot."""
+    if not tokens:
+        return
+    modifier = stage(obj)
+    wrapper = modifier.node_group
+    if (len(wrapper.nodes) == len(tokens) + 2
+            and {n.get(VERTEX_NODE) for n in wrapper.nodes if n.type == "GROUP"} == set(tokens)
+            and {n.type for n in wrapper.nodes} == {"GROUP_INPUT", "GROUP_OUTPUT", "GROUP"}):
+        obj.modifiers.remove(modifier)
+        bpy.data.node_groups.remove(wrapper)
+        return
+    # A partial removal or a custom wrapper must retain the other nodes.
+    for token in tokens:
+        uninstall(obj, token)
+
+
 def uninstall(obj, token):
     wrapper, node = locate(obj, token)
     incoming = list(node.inputs["Geometry"].links)
@@ -115,6 +133,7 @@ class VertexFields:
                               shader_env.material, shader_env.image, shader_env.bindings,
                               shader_env.units, shader_env.light, shader_env.pass_context)
         self.env.vertex_fields = True
+        self.env.defer_projection = True
         self.env.light_material = shader_env.light_material
         self.env.encoded_images = shader_env.encoded_images
         self.env.recover_position = True
@@ -122,15 +141,18 @@ class VertexFields:
         function, args = fx_entry(analysis.program, analysis.shader_pass.vs)
         execution = PositionExec(analysis.program, B, self.env)
         self.outputs = fx_run_entry(execution, function, args, self.env.mesh_input)
+        self.uniform_lighting = self._uniform_lighting()
         if B.known(execution.discard) != 0.0:
             raise FxUnsupported("Vertex discard requires native clipping support.")
         position = execution.local_position(self.outputs)
         self.position = None if is_passthrough(self.env, position) else position
         self.split_corners = False
-        if analysis.loops:
-            self.split_corners = len({polygon.material_index for polygon in self.env.obj.data.polygons}) > 1
+        if analysis.loops or self.position is not None:
+            polygons = self.env.obj.data.polygons
+            if len(polygons):
+                first = polygons[0].material_index
+                self.split_corners = any(p.material_index != first for p in polygons)
         if self.position is not None:
-            self.split_corners = len({polygon.material_index for polygon in self.env.obj.data.polygons}) > 1
             # A raster vertex can have a different position at each material/UV seam.
             # Split the evaluated mesh, after skinning, when point-domain evaluation
             # would otherwise average those distinct corner inputs.
@@ -147,6 +169,66 @@ class VertexFields:
                         self.split_corners = True
                 pending.extend(link.from_node for socket in node.inputs for link in socket.links)
 
+    def _uniform_lighting(self):
+        """Move only scalar lighting expressions constant across the primitive.
+
+        A light datablock edit otherwise re-evaluates every geometry modifier,
+        even for properties the FX never reads. Interpolating a constant is
+        redundant. Keep all unrecognized or vertex-dependent paths intact.
+        """
+        from .compiler import LIVE_LIGHT
+
+        B = self.shader_env.backend
+        links = {link.to_socket: link.from_socket for link in self.env.backend.links}
+        uniform = {}
+        lit = set()
+        # The compiler emits these scalar operations in dependency order.
+        for node in self.env.backend.nodes:
+            if node.type == "VALUE":
+                binding = node.get(LIVE_LIGHT)
+                source = self.env.pending.get(node.name)
+                if binding and binding[0] == "color":
+                    lit.add(node.outputs[0])
+                elif not isinstance(source, DriverSource) or source.id != self.env.material:
+                    continue
+                inputs = ()
+            elif node.type == "MATH" and node.operation in {"MULTIPLY", "ADD", "SUBTRACT"} and not node.use_clamp:
+                inputs = node.inputs[:2]
+            elif node.type == "CLAMP" and node.clamp_type == "MINMAX":
+                inputs = node.inputs[:3]
+            else:
+                continue
+            if any(s.is_linked and links.get(s) not in uniform for s in inputs):
+                continue
+            output = node.outputs[0]
+            uniform[output] = inputs
+            if any(links.get(s) in lit for s in inputs):
+                lit.add(output)
+
+        values = {}
+        def emit(socket):
+            if socket in values:
+                return values[socket]
+            node = socket.node
+            if node.type == "VALUE":
+                binding = node.get(LIVE_LIGHT)
+                if binding:
+                    result = self.shader_env.material_light_value(node.label, "color", int(binding[1]))
+                else:
+                    result = self.shader_env.driven(node.label, self.env.pending[node.name])
+            else:
+                args = [emit(links[s]) if s.is_linked else s.default_value for s in uniform[socket]]
+                if node.type == "MATH":
+                    result = B.math(node.operation, *args)
+                else:
+                    result = B.native_node("ShaderNodeClamp", node.label, {"clamp_type": "MINMAX"},
+                                           list(zip(("Value", "Min", "Max"), args)), "Result")
+            values[socket] = result
+            return result
+
+        return {c.socket: emit(c.socket) for value in self.outputs.values()
+                if fx_is_numeric(value.t) for c in value.c if isinstance(c, MmeSock) and c.socket in lit}
+
     def value(self, ex, key, value, requested):
         if (not fx_is_numeric(value.t) or not fx_is_numeric(requested) or len(requested[1]) > 1
                 or value.t[0] != "f" or requested[0] != "f"):
@@ -156,6 +238,9 @@ class VertexFields:
             raise FxUnsupported(f"Vertex interpolant {key} has too few components.")
         result = []
         for component, source in enumerate(value.c[:count]):
+            if isinstance(source, MmeSock) and source.socket in self.uniform_lighting:
+                result.append(self.uniform_lighting[source.socket])
+                continue
             descriptor = f"{key}.{component}"
             if descriptor not in self.exports:
                 index = len(self.exports)
@@ -268,6 +353,16 @@ class VertexFields:
             B.links.new(geometry.socket, restore.inputs["Mesh"])
             B.links.new(original_normal, restore.inputs["Custom Normal"])
             geometry = MmeSock(restore.outputs["Mesh"])
+        projection = getattr(self.env, "projection_node", None)
+        if projection is not None:
+            from ...nodes.layout import upstream_names
+            from .scene_inputs import camera_projection
+
+            if projection.name in upstream_names(B.tree, geometry.socket.node):
+                self.env.defer_projection = False
+                self.env.camera_wvp = None
+                matrix = B.matrix_of(camera_projection(self.env))
+                B.links.new(matrix.socket, projection.inputs[0])
         self.env.pack_transform_drivers()
         B.finish([("Geometry", geometry, "NodeSocketGeometry")], refine_columns=True)
         self.env.finish()

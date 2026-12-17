@@ -2,7 +2,8 @@
 
 from array import array
 from copy import copy
-from hashlib import sha256
+from contextvars import ContextVar
+from hashlib import blake2b
 import json
 from pathlib import Path
 
@@ -26,6 +27,10 @@ BUFFER_VERSION = 3
 BUFFER_ATLAS = "ninesync_fx_buffer_mips"
 BUFFER_VIEWPORT = "ninesync_fx_buffer_viewport"
 
+# Only valid during one synchronous slot loop. Keep digests, never pixel
+# buffers or generated IDs which can be freed when a slot rolls back.
+batch_signatures = ContextVar("mme_batch_signatures", default=None)
+
 
 def _pixels(image):
     pixels = array("f", [0.0]) * len(image.pixels)
@@ -33,29 +38,55 @@ def _pixels(image):
     return pixels
 
 
+def _packed_png(image):
+    return (image.source == "FILE" and image.packed_file is not None and not image.is_dirty
+            and not image.is_float and image.file_format == "PNG"
+            and (image.alpha_mode == "STRAIGHT" or (image.alpha_mode == "NONE" and image.depth in {8, 24}))
+            and not image.use_multiview)
+
+
 def _signature(image, pixels=None):
-    pixels = _pixels(image) if pixels is None else pixels
-    return sha256(pixels).hexdigest() + repr(tuple(image.size))
+    cache = batch_signatures.get()
+    if cache is not None and image in cache:
+        return cache[image]
+    if _packed_png(image):
+        data = image.packed_file.data
+        kind = ("png", image.alpha_mode, image.colorspace_settings.name)
+    else:
+        data = _pixels(image) if pixels is None else pixels
+        kind = "pixels"
+    signature = blake2b(data, digest_size=32).hexdigest() + repr((kind, tuple(image.size)))
+    if cache is not None:
+        cache[image] = signature
+    return signature
 
 
 def encoded_image(image):
     # Blender's file image pixel API exposes the original encoded texels. A
     # separate Non-Color view makes interpolation happen before sRGB decoding,
     # matching MME's ordinary DX9 sampler rather than encoding a filtered result.
-    pixels = _pixels(image)
+    packed = _packed_png(image)
+    cache = batch_signatures.get()
+    pixels = None if packed or (cache is not None and image in cache) else _pixels(image)
     signature = _signature(image, pixels)
     for candidate in bpy.data.images:
         if candidate.get(ENCODED_SOURCE) == image and candidate.get(ENCODED_DIGEST) == signature:
             return candidate
-    result = bpy.data.images.new("MME Encoded | " + image.name, *image.size,
-                                 alpha=True, float_buffer=image.is_float)
+    name = "MME Encoded | " + image.name
+    if packed:
+        result = image.copy()
+        result.name = name
+        result.use_fake_user = False
+    else:
+        result = bpy.data.images.new(name, *image.size, alpha=True, float_buffer=image.is_float)
     result.colorspace_settings.name = "Non-Color"
     result.alpha_mode = "CHANNEL_PACKED"
-    result.pixels.foreach_set(pixels)
-    result.update()
-    # Generated buffers otherwise regenerate their blank initial state on reopen.
-    result.file_format = "OPEN_EXR" if image.is_float else "PNG"
-    result.pack()
+    if not packed:
+        result.pixels.foreach_set(_pixels(image) if pixels is None else pixels)
+        result.update()
+        # Generated buffers otherwise regenerate their blank initial state on reopen.
+        result.file_format = "OPEN_EXR" if image.is_float else "PNG"
+        result.pack()
     result[ENCODED_SOURCE] = image
     result[ENCODED_DIGEST] = signature
     return result

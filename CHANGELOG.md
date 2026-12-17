@@ -3,6 +3,7 @@
 ## 0.9.0
 
 - Show accessory import progress in the 3D viewport.
+- Apply FX materials to multiple meshes, add several compositor effects at once, and adjust more material lighting settings.
 
 ## 0.8.2
 

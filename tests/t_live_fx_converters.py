@@ -16,9 +16,19 @@ paths.prepare()
 
 from ninesync_fx.fx.errors import FxError
 from ninesync_fx.fx.loader import fx_parse_file
+from ninesync_fx.fx.types import FxValue
+from ninesync_fx.nodes.backend_ps import MmePsBackend
+from ninesync_fx.nodes.socket import MmeSock
+from ninesync_fx.runtime.live_fx import images, targets
+from ninesync_fx.runtime.live_fx.vertex import VERTEX_CORE
+from ninesync_fx.runtime.live_fx.sampling import sample_base_linear
 from ninesync_fx.runtime.live_fx.analysis import analyze
-from ninesync_fx.runtime.live_fx.targets import DEFORM, MATERIAL, apply, inspect_bindings, remove, retarget
+from ninesync_fx.runtime.live_fx.compiler import (LIGHT_ATTRIBUTE, LIGHT_COLOR_ATTRIBUTE, LIGHT_INPUTS,
+                                                LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT)
+from ninesync_fx.runtime.live_fx.scene_inputs import LIGHT_TRANSFORM, LIGHT_ROTATION
+from ninesync_fx.runtime.live_fx.targets import DEFORM, MATERIAL, apply, inspect_bindings, material_batch, remove, retarget
 from ninesync_fx.ui.operators.apply_effect import material_camera_inputs
+from ninesync_fx.ui.panels.fx_materials import _bind_pass_light
 
 
 FIX = Path(__file__).resolve().parent / "fixtures"
@@ -227,9 +237,183 @@ def elapsed(action, repeats):
     return 1000 * (perf_counter() - start) / repeats
 
 
+def check_material_batch(output):
+    source = bpy.data.images.new("Batch texture", 3, 2, alpha=True)
+    source.pixels[:] = [0.2, 0.4, 0.8, 0.5] * 6
+    source.file_format = "PNG"
+    source.filepath_raw = str(output / "batch.png")
+    source.save()
+    bpy.data.images.remove(source)
+    source = bpy.data.images.load(str(output / "batch.png"))
+    with material_batch():
+        external = images.encoded_image(source)
+        assert external == images.encoded_image(source)
+        expected = tuple(external.pixels)
+    source.pack()
+    tree = bpy.data.node_groups.new("Sampler test", "ShaderNodeTree")
+    try:
+        with material_batch():
+            encoded = images.encoded_image(source)
+            assert encoded.packed_file and tuple(encoded.pixels) == expected
+            assert source.colorspace_settings.name == "sRGB"
+            B = MmePsBackend(tree)
+            u = MmeSock(B.new("ShaderNodeValue").outputs[0])
+            for mode in ("EXTEND", "REPEAT"):
+                sample_base_linear(B, encoded, u, 0.5, mode)
+            groups = [n.node_tree for n in tree.nodes if n.type == "GROUP"]
+            assert len(groups) == 4 and len(set(groups)) == 2
+            assert all(n.type != "TEX_IMAGE" for g in groups for n in g.nodes)
+            assert images.views_current([tree])
+            def saturate(x):
+                return B.native_intrinsic(None, "saturate", [FxValue(("f", ()), [x])]).c[0]
+            bounded = saturate(u)
+            assert saturate(bounded).socket == bounded.socket
+            raise RuntimeError("abort batch")
+    except RuntimeError as error:
+        assert str(error) == "abort batch"
+    assert images.batch_signatures.get() is None
+    source.pixels[0] = 0.75
+    source.update()
+    with material_batch():
+        assert not images.views_current([tree])
+        edited = images.encoded_image(source)
+        assert edited != encoded and abs(edited.pixels[0] - source.pixels[0]) < 0.005
+    bpy.data.node_groups.remove(tree)
+    from ninesync_fx.runtime.live_fx.node_library import discard_groups
+    discard_groups(groups)
+    images.discard_unused()
+    bpy.data.images.remove(source)
+    passed("M-07", "Shared sampler math, repeated clamp, packed and external textures, edits after a failed batch.")
+
+
+def check_slot_templates(output, obj, originals, light):
+    from unittest.mock import patch
+
+    class TestMaterial(bpy.types.PropertyGroup):
+        material_id: bpy.props.IntProperty(default=1)
+        diffuse_color: bpy.props.FloatVectorProperty(size=3)
+        alpha: bpy.props.FloatProperty(default=1)
+        sphere_texture_type: bpy.props.IntProperty()
+        is_shared_toon_texture: bpy.props.BoolProperty()
+        toon_texture: bpy.props.StringProperty()
+
+    shader = output / "slots.fx"
+    source = TOON.read_text().replace('string Subset = "1";', '').replace(
+        "float ControllerX : CONTROLOBJECT", "// float ControllerX : CONTROLOBJECT").replace(
+        "Intensity * ControllerX", "Intensity").replace("Filter = POINT;", "Filter = LINEAR;")
+    source = source.replace("MagFilter = LINEAR;", "MagFilter = LINEAR; MipFilter = NONE;")
+    source = ('float3 SunColor : AMBIENT < string Object = "Light"; >;\n' + source).replace(
+        "float2 uv : TEXCOORD0;", "float2 uv : TEXCOORD0; float3 tint : COLOR0;").replace(
+        "o.uv = v.uv;", "o.uv = v.uv; o.tint = saturate(SunColor * ModelDiffuse.rgb);").replace(
+        "base.rgb * (band", "base.rgb * v.tint * (band")
+    lamp = bpy.data.lights.new("Color source", "SUN")
+    sun = bpy.data.objects.new("Color source", lamp)
+    bpy.context.scene.collection.objects.link(sun)
+    shader.write_text(source)
+    node = originals[0].node_tree.nodes.new("ShaderNodeTexImage")
+    node.name = "mmd_base_tex"
+    texture = bpy.data.images.new("Other base", 8, 4, float_buffer=True)
+    node.image = texture
+    register = not hasattr(bpy.types.Material, "mmd_material")
+    if register:
+        bpy.utils.register_class(TestMaterial)
+        bpy.types.Material.mmd_material = bpy.props.PointerProperty(type=TestMaterial)
+    try:
+        with patch.object(targets, "compile_core", wraps=targets.compile_core) as compile_graph:
+            with material_batch() as templates:
+                cores = [apply(obj, shader, MATERIAL, slot=i, light=sun, templates=templates).core
+                         for i in (0, 1)]
+            assert compile_graph.call_count == 1, list(templates)
+        assert cores[0] != cores[1] and cores[0][LIGHT_ATTRIBUTE] != cores[1][LIGHT_ATTRIBUTE]
+        colors = [core[LIGHT_COLOR_ATTRIBUTE] for core in cores]
+        assert len(set(colors)) == 2
+        lamp.color = (0.2, 0.45, 0.7)
+        bpy.context.view_layer.update()
+        for i, core in enumerate(cores):
+            vertex = core[VERTEX_CORE]
+            assert core[LIGHT_INPUTS] == "color direction"
+            assert_near(obj[colors[i]], lamp.color)
+            assert not any(n.get(LIVE_LIGHT) for n in vertex.nodes)
+            assert not any(t.id == lamp for tree in (core, vertex) if tree.animation_data
+                           for f in tree.animation_data.drivers for v in f.driver.variables for t in v.targets)
+            assert vertex["ninesync_fx_slot"] == i
+            assert not any(n.label == "Blender projection" for n in vertex.nodes)
+            compare, = [link.to_node for link in vertex.links
+                        if link.from_node.bl_idname == "GeometryNodeInputMaterialIndex"]
+            assert compare.inputs[1].default_value == i
+            address, = [n for n in core.nodes if n.label == "Address base texels"]
+            image = originals[i].node_tree.nodes["mmd_base_tex"].image
+            assert tuple(address.inputs["Size"].default_value)[:2] == tuple(image.size)
+            reads = [n.image for n in core.nodes if n.type == "TEX_IMAGE"]
+            assert len(reads) == 4 and all(im.get(images.ENCODED_SOURCE, im) == image for im in reads)
+            owners = {t.id for f in core.animation_data.drivers for v in f.driver.variables for t in v.targets}
+            assert originals[i] in owners and originals[1-i] not in owners
+        _bind_pass_light(bpy.context, 0, obj.material_slots[0].material, cores[0], light)
+        lamp.energy = 73.0
+        lamp.color = (0.83, 0.7, 0.5)
+        bpy.context.view_layer.update()
+        assert_near(obj[colors[0]], (154 / 255,) * 3)
+        assert_near(obj[colors[1]], lamp.color)
+        for i in (0, 1):
+            remove(obj, MATERIAL, slot=i)
+        assert not any(key in obj for key in colors)
+        shader.write_text(source.replace("o.uv = v.uv;", "o.uv = v.uv + o.position.xy * 0.01;")
+                          .replace("SunColor * ModelDiffuse.rgb", "SunColor * v.normal"))
+        projected = apply(obj, shader, MATERIAL, slot=1, light=light).core[VERTEX_CORE]
+        assert any(n.label == "Blender projection" for n in projected.nodes)
+        assert any(n.get(LIVE_LIGHT) for n in projected.nodes)
+        remove(obj, MATERIAL, slot=1)
+    finally:
+        bpy.data.objects.remove(sun, do_unlink=True)
+        bpy.data.lights.remove(lamp)
+        originals[0].node_tree.nodes.remove(node)
+        bpy.data.images.remove(texture)
+        if register:
+            del bpy.types.Material.mmd_material
+            bpy.utils.unregister_class(TestMaterial)
+    passed("M-09", "Independent Sun colors, fallback, vertex-varying light expressions and driver cleanup.")
+    passed("M-08", "Independent slot textures, drivers, selection and live projection after template reuse.")
+
+
+def check_buffer_quads():
+    from ninesync_fx.runtime.live_fx.raster import Rasterizer, RasterState
+    from ninesync_fx.runtime.live_fx.texture_pass import RasterEnvironment, _QuadRasterizer
+
+    pos = np.array([[-1, 1, 0, 1], [1, 1, 0, 1], [1, -1, 0, 1], [-1, -1, 0, 1]], np.float32)
+    triangles = np.array([[0, 1, 2], [0, 2, 3]])
+
+    def pixels(cls, w, h, uv):
+        env = object.__new__(RasterEnvironment)
+        raster = cls(w, h, fragment_batch=128, derivatives=True, buffer=True)
+        actual = np.full((h, w, 8), np.nan)
+        packed = False
+        for x, y, _, inputs in raster.fragments(pos, {"TEXCOORD0": uv}, triangles, RasterState()):
+            n = len(x)
+            packed |= bool(getattr(inputs, "packed_quads", False))
+            env.fragment_lanes = (n, inputs.derivative_signs)
+            u, v = inputs["TEXCOORD0"].astype(np.float32).T
+            signal = u * u * v
+            actual[y, x] = np.column_stack([u[:n], v[:n], *[
+                env.screen_derivative(signal, axis, coarse=coarse)[:n]
+                for axis in ("x", "y", "width") for coarse in (False, True)]])
+        return actual, packed
+
+    for w, h, fast in [(30, 18, True), (32, 16, False), (31, 17, False)]:
+        uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32)
+        uv += [.5 / w, .5 / h]
+        reference, _ = pixels(Rasterizer, w, h, uv)
+        actual, packed = pixels(_QuadRasterizer, w, h, uv)
+        assert packed == fast and np.array_equal(reference, actual), (w, h, packed, np.max(abs(reference - actual)))
+        uv[2, 0] *= .5
+        assert not pixels(_QuadRasterizer, w, h, uv)[1]
+    passed("BUF-01", "Full-screen quad UVs and fine/coarse derivatives match triangle rasterization.")
+
+
 def run(output):
+    check_buffer_quads()
     output.mkdir(parents=True, exist_ok=True)
     scene = set_scene()
+    check_material_batch(output)
     bpy.context.preferences.filepaths.save_version = 0
     handler_names = tuple(map(len, (bpy.app.handlers.frame_change_post, bpy.app.handlers.depsgraph_update_post)))
     obj, rig, original, sibling = make_model(scene)
@@ -272,6 +456,7 @@ def run(output):
     finally:
         scene.camera = camera
 
+    check_slot_templates(output, obj, original, light)
     count = owned_counts()
     start = perf_counter()
     result = apply(obj, TOON, MATERIAL, slot=1, light=light)
@@ -282,6 +467,33 @@ def run(output):
     assert sibling.material_slots[1].material == original[1]
     assert owned_counts()[-2:] == count[-2:]
     assert len(core.nodes) > 10
+    key = core[LIGHT_ATTRIBUTE]
+    assert any(n.type == "ATTRIBUTE" and n.attribute_type == "OBJECT" and n.attribute_name == key
+               for n in core.nodes)
+    assert not any(t.id == light for curve in core.animation_data.drivers
+                   for variable in curve.driver.variables for t in variable.targets)
+
+    def check_direction(expected):
+        bpy.context.view_layer.update()
+        assert_near(obj[key], expected)
+
+    check_direction((0, 0, -2))
+    material[LIGHT_TRANSFORM] = LIGHT_ROTATION
+    _bind_pass_light(bpy.context, 1, material, core, light)
+    light.rotation_euler.x = np.pi / 2
+    check_direction((0, 1, 0))
+    material[LIGHT_VECTOR] = (1., 0., 0.)
+    material[MANUAL_LIGHT] = True
+    material.update_tag()
+    check_direction((1, 0, 0))
+    material[MANUAL_LIGHT] = False
+    material.update_tag()
+    del material[LIGHT_TRANSFORM]
+    _bind_pass_light(bpy.context, 1, material, core, alternative)
+    check_direction((-.45, 0, 0))
+    _bind_pass_light(bpy.context, 1, material, core, light)
+    check_direction((0, 0, -2))
+    passed("M-06", "Object light attribute follows rotation, location, manual override and rebinding.")
     node = shade(result)
     assert set(socket.name for socket in node.inputs) == {"Intensity", "Threshold"}
     for frame in (1, 10, 20, 1):
@@ -399,6 +611,7 @@ def run(output):
     edit.links.new(artist_geom.outputs["Geometry"], next(n for n in edit.nodes if n.type == "GROUP_OUTPUT").inputs["Geometry"])
     before_rebuild = owned_counts()
     updated = apply(obj, TOON, MATERIAL, slot=1, light=light, force_rebuild=True)
+    assert key not in obj and updated.core[LIGHT_ATTRIBUTE] in obj
     updated_geom = apply(obj, WAVE, DEFORM, force_rebuild=True)
     assert updated.destination == material and updated_geom.destination == mod
     assert artist.inputs[2].links[0].from_node == shade(updated)
@@ -468,6 +681,8 @@ def run(output):
         apply(obj, WAVE, DEFORM)
         remove(obj, MATERIAL, slot=1)
         remove(obj, DEFORM)
+        assert not any(key.startswith("nsfx_light_") for key in obj.keys())
+        assert not obj.animation_data or not any("nsfx_light_" in d.data_path for d in obj.animation_data.drivers)
         assert owned_counts() == clean, (owned_counts(), clean)
         assert len(bpy.data.node_groups) == all_groups
     assert (0, 0, 0) == clean[:3]

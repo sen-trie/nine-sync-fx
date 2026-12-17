@@ -12,7 +12,10 @@ from ...common.constants import NINESYNC_CATEGORY
 from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
 from ...runtime.live_fx.analysis import MATERIAL
-from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, material_light_source
+from ...runtime.live_fx.compiler import (
+    DEFAULT_LIGHT_DIRECTION, LIGHT_ATTRIBUTES, LIGHT_INPUTS, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT,
+    bind_light_attribute, light_inputs, material_light_source,
+)
 from ...runtime.live_fx.controllers import wire
 from ...runtime.live_fx.scene_inputs import (
     LIGHT_AUTO, LIGHT_LOCATION, LIGHT_ROTATION, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction,
@@ -156,6 +159,9 @@ def _bind_pass_light(context, index, material, core, light, *, obj=None):
         return
     if light and (context.scene.objects.get(light.name) != light or light == material.get(OWNER)):
         raise FxError("Select a light source in this scene other than the shaded object.")
+    for attribute in LIGHT_ATTRIBUTES:
+        if attribute in core:
+            bind_light_attribute(material[OWNER], core[attribute], material, light)
     for tree in (core, core.get(VERTEX_CORE)):
         if tree:
             for node in tree.nodes:
@@ -360,6 +366,7 @@ def _shared_manual_update(group, context):
 
 
 class NineSyncMMEGlobalPass(bpy.types.PropertyGroup):
+    show_specific: BoolProperty(name="Specific Pass Settings")
     parameters: CollectionProperty(type=NineSyncMMEParameter)
     light: PointerProperty(name="Light Object", type=bpy.types.Object, update=_shared_light_selected)
     light_transform: EnumProperty(name="Direction From", items=_LIGHT_TRANSFORMS, update=_shared_light_update)
@@ -514,7 +521,7 @@ def initialize_shared_passes(context):
 
 def register_material_controls():
     bpy.types.Object.ninesync_mme_passes = CollectionProperty(type=NineSyncMMEGlobalPass)
-    bpy.types.Object.ninesync_mme_show_specific = BoolProperty(name="Pass Settings")
+    bpy.types.Object.ninesync_mme_show_specific = BoolProperty(name="Specific Pass Settings")
     bpy.types.Material.ninesync_mme_local_rows = CollectionProperty(type=NineSyncMMEParameter)
     bpy.types.Material.ninesync_mme_inherit = BoolProperty(
         name="Inherit Global Pass", default=True, update=_change_inheritance,
@@ -580,23 +587,62 @@ def _draw_parameter(layout, parameter):
         layout.prop(parameter, parameter.field, text=parameter.label)
 
 
+def _light_inputs(core):
+    if not core:
+        return set()
+    if LIGHT_INPUTS in core:
+        return set(core[LIGHT_INPUTS].split())
+    return light_inputs(core, core.get(VERTEX_CORE))
+
+
+def _draw_light_color(layout, light, fields):
+    if "color" in fields and light and light.type == "LIGHT":
+        layout.prop(light.data, "color", text="Light Color (Shared)")
+
+
+def _draw_material_lighting(layout, original, core):
+    # These fields belong to the source material, even when the light is inherited.
+    if not core or not original:
+        return
+    used = set()
+    for tree in (core, core.get(VERTEX_CORE)):
+        if tree and tree.animation_data:
+            for curve in tree.animation_data.drivers:
+                for variable in curve.driver.variables:
+                    for target in variable.targets:
+                        if target.id == original:
+                            used.add(target.data_path.partition("[")[0])
+    fields = (("diffuse_color", "Diffuse"), ("ambient_color", "Ambient"),
+              ("specular_color", "Specular"), ("shininess", "Shininess"))
+    mmd = getattr(original, "mmd_material", None)
+    props = [(mmd, key, label) for key, label in fields if mmd and "mmd_material." + key in used]
+    if "diffuse_color" in used:
+        props.append((original, "diffuse_color", "Diffuse"))
+    if props:
+        layout.label(text="Material Lighting")
+        for owner, key, label in props:
+            layout.prop(owner, key, text=label)
+
+
 def draw_mme_pass(layout, obj, override):
     shader = _shader_node(override)
     core = shader.node_tree if shader else None
     if core and "ninesync_fx_units" in core:
         row = layout.row(align=True)
-        row.operator(NINESYNC_FX_OT_rebuild_fx_material.bl_idname, icon="FILE_REFRESH")
+        row.operator(NINESYNC_FX_OT_rebuild_fx_material.bl_idname, text="Rebuild FX", icon="FILE_REFRESH")
         row.operator_context = "EXEC_DEFAULT"
-        row.operator("ninesync_fx.remove_effect", text="Remove", icon="X").target = MATERIAL
+        row.operator("ninesync_fx.remove_effect", text="Remove Specific Pass", icon="X").target = MATERIAL
     else:
         layout.label(text="Reapply this FX to update its saved settings.", icon="INFO")
     group = obj.ninesync_mme_passes.get(core.get(SOURCE, "")) if core else None
     if group:
         layout.prop(override, "ninesync_mme_inherit")
+    outer = layout
+    fields = _light_inputs(core)
     controls = layout.column()
     controls.enabled = not group or not override.ninesync_mme_inherit
     layout = controls
-    if LIGHT_VECTOR in override:
+    if fields and LIGHT_VECTOR in override:
         light = core.get("ninesync_fx_light") if core else None
         if light and not override.get("ninesync_mme_has_light_selection"):
             layout.label(text=f"Assigned light: {light.name}", icon="LIGHT")
@@ -604,20 +650,22 @@ def draw_mme_pass(layout, obj, override):
             layout.prop(group, "light")
         else:
             layout.prop(override, "ninesync_mme_light_object", text="Light Object")
-            if light:
+            _draw_light_color(layout, light, fields)
+            if light and "direction" in fields:
                 transform = layout.row()
                 transform.enabled = not override.get(MANUAL_LIGHT)
                 transform.prop(override, LIGHT_TRANSFORM)
         if override.get("ninesync_mme_light_error"):
             layout.label(text=override["ninesync_mme_light_error"], icon="ERROR")
-        layout.prop(override, "ninesync_mme_override_scene_light")
-        if override[MANUAL_LIGHT]:
-            layout.label(text="Light Direction")
-            row = layout.row()
-            row.alignment = "CENTER"
-            row.prop(override, "ninesync_mme_direction_picker", text="")
-        elif not light:
-            layout.label(text="Fallback direction: (0.5, -0.5, -1)")
+        if "direction" in fields:
+            layout.prop(override, "ninesync_mme_override_scene_light")
+            if override[MANUAL_LIGHT]:
+                layout.label(text="Light Direction")
+                row = layout.row()
+                row.alignment = "CENTER"
+                row.prop(override, "ninesync_mme_direction_picker", text="")
+            elif not light:
+                layout.label(text="Fallback direction: (0.5, -0.5, -1)")
 
     if group:
         for row in override.ninesync_mme_local_rows:
@@ -625,6 +673,9 @@ def draw_mme_pass(layout, obj, override):
     elif core:
         for socket in _pass_sockets(obj, override, core).values():
             layout.prop(socket, "default_value", text=socket.name)
+
+    if fields:
+        _draw_material_lighting(outer, override.get(ORIGINAL), core)
 
 
 class NINESYNC_FX_OT_select_material_slot(bpy.types.Operator):
@@ -768,17 +819,25 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
             group = obj.ninesync_mme_passes.get(source)
             if group:
                 box.label(text="Global Pass")
-                box.prop(group, "light")
-                if group.light:
+                fields = set()
+                for _, material in materials:
+                    fields.update(_light_inputs(_core(material)))
+                    if len(fields) == 2:
+                        break
+                if fields:
+                    box.prop(group, "light")
+                    _draw_light_color(box, group.light, fields)
+                if group.light and "direction" in fields:
                     transform = box.row()
                     transform.enabled = not group.manual
                     transform.prop(group, "light_transform")
-                box.prop(group, "manual")
+                if "direction" in fields:
+                    box.prop(group, "manual")
                 failure = next((material.get("ninesync_mme_light_error") for _, material in materials
                                 if material.ninesync_mme_inherit and material.get("ninesync_mme_light_error")), None)
                 if failure:
                     box.label(text=failure, icon="ERROR")
-                if group.manual:
+                if group.manual and "direction" in fields:
                     row = box.row()
                     row.alignment = "CENTER"
                     row.prop(group, "direction", text="")
@@ -789,16 +848,16 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
                 for parameter in group.parameters:
                     _draw_parameter(box, parameter)
             specific = box.box()
-            specific.label(text="Specific Pass")
+            expanded = group.show_specific if group else obj.ninesync_mme_show_specific
+            specific.prop(group or obj, "show_specific" if group else "ninesync_mme_show_specific",
+                          text="Specific Pass Settings", emboss=False,
+                          icon="TRIA_DOWN" if expanded else "TRIA_RIGHT")
+            if not expanded:
+                continue
             grid = specific.grid_flow(columns=3, row_major=True, even_columns=True, align=True)
             for index, material in materials:
                 original = material[ORIGINAL]
                 grid.operator(NINESYNC_FX_OT_select_material_slot.bl_idname, text=original.name,
                               depress=index == active, **_material_icon(original)).slot = index
             if any(index == active for index, _ in materials):
-                row = specific.row(align=True)
-                row.alignment = "CENTER"
-                row.prop(obj, "ninesync_mme_show_specific", text="Pass Settings", emboss=False,
-                         icon="TRIA_DOWN" if obj.ninesync_mme_show_specific else "TRIA_RIGHT")
-                if obj.ninesync_mme_show_specific:
-                    draw_mme_pass(specific, obj, obj.active_material)
+                draw_mme_pass(specific, obj, obj.active_material)

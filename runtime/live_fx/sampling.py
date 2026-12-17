@@ -132,16 +132,18 @@ def _sampler_helpers(backend_type, extension):
         return [*((name, value, VECTOR) for name, value in zip(TAPS, coords)),
                 ("Horizontal weight", x, FLOAT), ("Vertical weight", y, FLOAT)]
 
+    address = helper(backend_type, "ShaderNodeTree", "Mip atlas address " + extension, 2, ADDRESS_INPUTS, emit_address)
+    return address, _filter_group(backend_type)
+
+
+def _filter_group(backend_type):
     def emit_filter(B, values):
         samples = [(values[tap], values[tap + " alpha"]) for tap in TAPS]
         color, alpha = bilinear(B, (samples[:2], samples[2:]), values["Horizontal weight"],
                                 values["Vertical weight"])
         return [("Color", color, COLOR), ("Alpha", alpha, FLOAT)]
 
-    tree_type = "ShaderNodeTree"
-    address = helper(backend_type, tree_type, "Mip atlas address " + extension, 2, ADDRESS_INPUTS, emit_address)
-    filter_rgba = helper(backend_type, tree_type, "Bilinear RGBA", 1, FILTER_INPUTS, emit_filter)
-    return address, filter_rgba
+    return helper(backend_type, "ShaderNodeTree", "Bilinear RGBA", 1, FILTER_INPUTS, emit_filter)
 
 
 def _atlas_bilinear(B, atlas, mip, uv, extension, helpers):
@@ -153,18 +155,21 @@ def _atlas_bilinear(B, atlas, mip, uv, extension, helpers):
         return bilinear(B, (samples[:2], samples[2:]), x, y)
 
     address, filter_rgba = helpers
-    weights = ("Horizontal weight", "Vertical weight")
     coordinates = call(B, address, "Address mip texels", {
         "UV": uv, "Mip size": mip[0], "Mip origin": mip[1], "Atlas scale": scale,
     })
-    values = {name: MmeSock(coordinates[name]) for name in weights}
+    return _filter_taps(B, atlas, "EXTEND", coordinates, filter_rgba, "atlas")
+
+
+def _filter_taps(B, image, extension, coordinates, filter_rgba, label):
+    values = {name: MmeSock(coordinates[name]) for name in ("Horizontal weight", "Vertical weight")}
     for tap in TAPS:
-        color, alpha = B.image_sample_vector(atlas, "Closest", "EXTEND", MmeSock(coordinates[tap]))
+        color, alpha = B.image_sample_vector(image, "Closest", extension, MmeSock(coordinates[tap]))
         node = color.socket.node
-        node.label = tap + " atlas read"
+        node.label = f"{tap} {label} read"
         node.hide = True
         values[tap], values[tap + " alpha"] = color, alpha
-    filtered = call(B, filter_rgba, "Filter mip texels", values)
+    filtered = call(B, filter_rgba, f"Filter {label} texels", values)
     return MmeSock(filtered["Color"]), MmeSock(filtered["Alpha"])
 
 
@@ -194,19 +199,38 @@ def unpack_sample(B, sample):
     return [*[MmeSock(socket) for socket in split.outputs[:3]], alpha]
 
 
+def _base_address_group(backend_type):
+    fields = tuple((name, VECTOR) for name in ("UV", "Size", "Step", "Center", "Right", "Down"))
+
+    def emit(B, values):
+        texel = B.vm("MULTIPLY_ADD", "Texel space", values["UV"], values["Size"], c=(-.5, -.5, 0.0))
+        lo = B.vm("FLOOR", "First bilinear texel", texel)
+        fx, fy, _ = B.split_vector(B.vm("FRACTION", "Bilinear weights", texel))
+        center = B.vm("MULTIPLY_ADD", "Base texel UV", lo, values["Step"], c=values["Center"])
+        coords = [center] + [B.vm("ADD", "Bilinear neighbor", center, values[key])
+                             for key in ("Right", "Down", "Step")]
+        return [*((name, value, VECTOR) for name, value in zip(TAPS, coords)),
+                ("Horizontal weight", fx, FLOAT), ("Vertical weight", fy, FLOAT)]
+
+    return helper(backend_type, "ShaderNodeTree", "Base texel address", 1, fields, emit)
+
+
+def base_texel_inputs(size):
+    width, height = size
+    dx, dy = 1 / width, -1 / height
+    return {
+        "Size": (width, height, 1.0),
+        "Step": (dx, dy, 0.0), "Center": (.5 * dx, 1 + .5 * dy, 0.0),
+        "Right": (dx, 0.0, 0.0), "Down": (0.0, dy, 0.0),
+    }
+
+
 def sample_base_linear(B, image, u, v, extension):
-    width, height = image.size
-    uv = B.vector_of((u, v, 0.0))
-    texel = B.vm("MULTIPLY_ADD", "Texel space", uv, (width, height, 1.0), c=(-.5, -.5, 0.0))
-    lo = B.vm("FLOOR", "First bilinear texel", texel)
-    fx, fy, _ = B.split_vector(B.vm("FRACTION", "Bilinear weights", texel))
-    texel_step = (1 / width, -1 / height, 0.0)
-    center = B.vm("MULTIPLY_ADD", "Base texel UV", lo, texel_step,
-                  c=(.5 / width, 1 - .5 / height, 0.0))
-    samples = [[B.image_sample_vector(image, "Closest", extension,
-                B.vm("ADD", "Bilinear neighbor", center, (x * texel_step[0], y * texel_step[1], 0.0))
-                if x or y else center) for x in (0, 1)] for y in (0, 1)]
-    return unpack_sample(B, bilinear(B, samples, fx, fy))
+    # Only the math is shared. Texture bindings and wrap modes belong to the slot.
+    coords = call(B, _base_address_group(type(B)), "Address base texels", {
+        "UV": B.vector_of((u, v, 0.0)), **base_texel_inputs(image.size),
+    })
+    return unpack_sample(B, _filter_taps(B, image, extension, coords, _filter_group(type(B)), "base"))
 
 
 def _anisotropic_footprint(B, dx, dy, texture_size, max_anisotropy):

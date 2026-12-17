@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import tempfile
 from bpy.app.translations import pgettext_iface as iface_, pgettext_rpt as rpt_
-from bpy.props import BoolProperty, EnumProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty
 from bpy.types import Operator
 
 from ...common.constants import MME_CORE_FILE
@@ -141,3 +141,83 @@ class NINESYNC_FX_OT_rebuild_core_library(Operator):
         self.report({"INFO"}, rpt_("Rebuilt %d standard group(s); %s holds %d") % (built, MME_CORE_FILE, count))
         redraw_all()
         return {"FINISHED"}
+
+class NineSyncCompositorChoice(bpy.types.PropertyGroup):
+    selected: BoolProperty(name="Add")
+
+
+class NINESYNC_FX_OT_add_compositors(Operator):
+    bl_idname = "ninesync_fx.add_compositors"
+    bl_label = "Add NineSync MME Compositors"
+    bl_description = "Append the selected effects together as independent, unconnected compositor nodes"
+    bl_options = {"REGISTER", "UNDO"}
+
+    effects: CollectionProperty(type=NineSyncCompositorChoice, options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        space = context.space_data
+        return (space and space.type == "NODE_EDITOR" and space.tree_type == "CompositorNodeTree"
+                and space.edit_tree is not None and space.edit_tree.is_editable)
+
+    def invoke(self, context, event):
+        self.effects.clear()
+        try:
+            with bpy.data.libraries.load(mme_bundled_path(), assets_only=True) as (src, _):
+                names = sorted(name for name in src.node_groups if name.startswith("NS_"))
+        except (OSError, RuntimeError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        for name in names:
+            self.effects.add().name = name
+        return context.window_manager.invoke_props_dialog(self, width=810, confirm_text="Add Effects")
+
+    def draw(self, context):
+        grid = self.layout.grid_flow(columns=3, even_columns=True)
+        for effect in self.effects:
+            grid.prop(effect, "selected", text=effect.name[3:].replace("_", " "))
+
+    def execute(self, context):
+        names = [item.name for item in self.effects if item.selected]
+        if not names:
+            self.report({"WARNING"}, "Choose at least one compositor effect.")
+            return {"CANCELLED"}
+        try:
+            append_compositors(context.space_data.edit_tree, names, context.space_data.cursor_location)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+def append_compositors(tree, names, cursor):
+    # One append shares dependencies within this selection without reusing
+    # same-named groups an artist may already have edited in the scene.
+    created = []
+    before = set(bpy.data.node_groups)
+    try:
+        with bpy.data.libraries.load(mme_bundled_path(), assets_only=True) as (source, target):
+            if any(not name.startswith("NS_") or name not in source.node_groups for name in names):
+                raise ValueError("One of the selected compositor assets is unavailable.")
+            target.node_groups = list(names)
+        x, y = cursor
+        for index, group in enumerate(target.node_groups):
+            if group is None or group.bl_idname != "CompositorNodeTree":
+                raise ValueError("Could not load a compositor group.")
+            node = tree.nodes.new("CompositorNodeGroup")
+            created.append(node)
+            node.node_tree = group
+            node.location = (x + 300 * (index % 4), y - 600 * (index // 4))
+    except Exception:
+        for node in created:
+            tree.nodes.remove(node)
+        extra = set(bpy.data.node_groups) - before
+        if extra:
+            bpy.data.batch_remove(extra)
+        raise
+    return created
+
+
+def menu_compositors(self, context):
+    if NINESYNC_FX_OT_add_compositors.poll(context):
+        self.layout.operator(NINESYNC_FX_OT_add_compositors.bl_idname, icon="NODETREE")

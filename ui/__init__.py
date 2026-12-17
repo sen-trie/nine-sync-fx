@@ -13,6 +13,8 @@ from .operators.effects import (
     NINESYNC_FX_OT_reset_params,
 )
 from .operators.library import (
+    NineSyncCompositorChoice,
+    NINESYNC_FX_OT_add_compositors,
     NINESYNC_FX_OT_open_core_library,
     NINESYNC_FX_OT_rebuild_core_library,
 )
@@ -50,6 +52,8 @@ from .properties import (
 
 CLASSES = (
     *SETUP_CLASSES,
+    NineSyncCompositorChoice,
+    NINESYNC_FX_OT_add_compositors,
     NineSyncMMEParameter,
     NineSyncMMEGlobalPass,
     NineSyncMMERemovalSlot,

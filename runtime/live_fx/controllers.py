@@ -247,6 +247,13 @@ def _variable(driver, name, source):
         target.data_path = source.path if source.index is None else f"{source.path}[{source.index}]"
 
 
+def wire_expression(driver, source):
+    driver.type = "SCRIPTED"
+    for name, value in source.sources:
+        _variable(driver, name, value)
+    driver.expression = source.expression
+
+
 def wire(socket, source):
     socket.driver_remove("default_value")
     for key in (CONTROL_REST, CONTROL_RIG, CONTROL_REST_LIVE, CONTROL_REST_DATA, CONTROL_ROTATION_MODE):
@@ -256,11 +263,8 @@ def wire(socket, source):
         socket.default_value = source
         return
     driver = socket.driver_add("default_value").driver
-    driver.type = "SCRIPTED"
     if isinstance(source, DriverExpression):
-        for name, value in source.sources:
-            _variable(driver, name, value)
-        driver.expression = source.expression
+        wire_expression(driver, source)
         if source.rest:
             armature, bone, matrix = source.rest
             socket.node[CONTROL_RIG] = armature
@@ -268,6 +272,7 @@ def wire(socket, source):
             socket.node[CONTROL_REST_LIVE] = True
             socket.node[CONTROL_REST_DATA] = armature.data
     else:
+        driver.type = "SCRIPTED"
         _variable(driver, "value", source)
         driver.expression = "value" if source.scale == 1.0 else f"value * {source.scale!r}"
         if source.path == "rotation_euler" or source.transform == "ROT":
@@ -381,9 +386,10 @@ def revive_invalid_controls(scene=None):
     import bpy
     revived = 0
     for tree in bpy.data.node_groups:
-        if tree.get(CONTROL_DATA, "[]") == "[]" or not tree.animation_data:
+        animation = tree.animation_data
+        if not animation or tree.get(CONTROL_DATA, "[]") == "[]":
             continue
-        for curve in tree.animation_data.drivers:
+        for curve in animation.drivers:
             driver = curve.driver
             if driver.is_valid or not driver.variables:
                 continue

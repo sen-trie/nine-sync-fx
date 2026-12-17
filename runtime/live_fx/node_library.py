@@ -42,16 +42,34 @@ def _socket_value(socket):
     return tuple(value)
 
 
+_NODE_FIELDS = ("operation", "use_clamp", "data_type", "blend_type", "clamp_factor",
+                "clamp_result", "factor_mode", "is_active_output", "mode")
+_field_indices = {}
+
+
+def _settings(node):
+    # RNA lookups for missing properties dominate small shader removals.
+    # Cache the schema only. Always read current values to protect artist edits.
+    kind = node.bl_idname
+    fields = _field_indices.get(kind)
+    if fields is None:
+        fields = tuple((i, key) for i, key in enumerate(_NODE_FIELDS) if hasattr(node, key))
+        _field_indices[kind] = fields
+    values = [None] * len(_NODE_FIELDS)
+    for i, key in fields:
+        values[i] = getattr(node, key, None)
+    if kind == "ShaderNodeClamp":
+        values.append(node.clamp_type)
+    return values
+
+
 def _shape(group):
     """Fingerprint the interface and evaluation of a pure, leaf implementation."""
     order = {node: index for index, node in enumerate(group.nodes)}
     interface = [(item.item_type, item.identifier, item.in_out, item.socket_type, item.name,
                   _socket_value(item)) for item in group.interface.items_tree]
     nodes = [(node.bl_idname, node.mute,
-              tuple(getattr(node, key, None) for key in (
-                  "operation", "use_clamp", "data_type", "blend_type", "clamp_factor",
-                  "clamp_result", "factor_mode", "is_active_output", "mode"))
-              + ((node.clamp_type,) if node.bl_idname == "ShaderNodeClamp" else ()),
+              _settings(node),
               [(socket.identifier, _socket_value(socket)) for socket in node.inputs])
              for node in group.nodes]
     links = sorted((order[link.from_node], link.from_socket.identifier, order[link.to_node],

@@ -14,7 +14,7 @@ from ...fx.textures import FxNumpyEnv, FxTextureStore, fx_border_color
 from ...fx.types import FxMissingInput, FxValue, fx_count, fx_is_numeric
 from ...fx.volume import FxVolume
 
-from .raster import ColorTarget, DepthTarget, MIP_FORMATS, RasterState, Rasterizer
+from .raster import ColorTarget, DepthTarget, MIP_FORMATS, RasterInputs, RasterState, Rasterizer
 
 
 def columns(value, count):
@@ -49,7 +49,17 @@ class RasterEnvironment(FxNumpyEnv):
         if axis == "width":
             return (np.abs(self.screen_derivative(value, "x", coarse=coarse))
                     + np.abs(self.screen_derivative(value, "y", coarse=coarse)))
-        count, (x_sign, y_sign) = self.fragment_lanes
+        count, signs = self.fragment_lanes
+        if signs is None:
+            tl, tr, bl, br = np.broadcast_to(value, (count,)).reshape(4, -1)
+            if axis == "x":
+                a, b = tr - tl, br - bl
+                lanes = (a, a, b, b)
+            else:
+                a, b = bl - tl, br - tr
+                lanes = (a, b, a, b)
+            return np.tile(a.astype(np.float64), 4) if coarse else np.concatenate(lanes).astype(np.float32)
+        x_sign, y_sign = signs
         # The first lane is the shaded pixel. The other lanes are its
         # horizontal, vertical, and diagonal neighbors within the same quad.
         center, horizontal, vertical, diagonal = np.broadcast_to(value, (4 * count,)).reshape(4, count)
@@ -169,6 +179,66 @@ def _color_target(program, name, viewport):
     return ColorTarget(width, height, format_, levels)
 
 
+def _uv_axis(start, end, size):
+    """Accept only planes whose float32 rounding is unambiguous."""
+    if not 0 <= start <= end <= 2:
+        return None
+    values = float(start) + np.arange(size, dtype=np.float64) * ((float(end) - float(start)) / size)
+    rounded = values.astype(np.float32)
+    # The general path interpolates in float64 before the shader reads float32.
+    # Avoid half-way cases where changing the operation order could flip a bit.
+    adjacent = np.nextafter(rounded, np.where(values < rounded, -np.inf, np.inf).astype(np.float32))
+    midpoint = (rounded.astype(np.float64) + adjacent) * .5
+    if np.any((values != 0) & (np.abs(values - midpoint) < 1e-13)):
+        return None
+    return rounded
+
+
+class _QuadRasterizer(Rasterizer):
+    """Shade each 2x2 buffer quad once, including all four derivative lanes."""
+
+    def fragments(self, positions, varyings, indices, state, sample_offset=(0, 0), *, trace_pixels=()):
+        w, h = self.width, self.height
+        uv = varyings.get("TEXCOORD0")
+        if (not trace_pixels and sample_offset == (0, 0) and not (w % 2 or h % 2)
+                and w * h <= 2**40 and (w & (w - 1) or h & (h - 1))
+                and state.fill == "SOLID" and state.cull == "NONE"
+                and not state.depth_bias and not state.slope_bias
+                and np.array_equal(positions, [[-1, 1, 0, 1], [1, 1, 0, 1], [1, -1, 0, 1], [-1, -1, 0, 1]])
+                and np.array_equal(indices, [[0, 1, 2], [0, 2, 3]])
+                and len(varyings) == 1 and uv is not None and uv.shape == (4, 2)
+                and np.array_equal(uv[[0, 1], 0], uv[[3, 2], 0])
+                and np.array_equal(uv[[0, 3], 1], uv[[1, 2], 1])):
+            u = _uv_axis(uv[0, 0], uv[1, 0], w)
+            v = _uv_axis(uv[0, 1], uv[3, 1], h)
+            if u is not None and v is not None:
+                yield from self._tiles(u, v)
+                return
+        yield from super().fragments(positions, varyings, indices, state, sample_offset, trace_pixels=trace_pixels)
+
+    def _tiles(self, u, v):
+        self.stats["input_triangles"] += 2
+        self.stats["clipped_triangles"] += 2
+        w, h = self.width, self.height
+        # Lane-major TL, TR, BL, BR. Shader input and render-target writes
+        # retain their normal semantics, including alpha/depth/discard tests.
+        rows = max(2, (self.fragment_batch // w) & ~1)
+        for first in range(0, h, rows):
+            x, y = np.meshgrid(np.arange(0, w, 2), np.arange(first, min(first + rows, h), 2))
+            x, y = x.ravel(), y.ravel()
+            x = np.concatenate((x, x + 1, x, x + 1))
+            y = np.concatenate((y, y, y + 1, y + 1))
+            pos = np.empty((len(x), 4), dtype=np.float32)
+            pos[:, 0], pos[:, 1], pos[:, 2], pos[:, 3] = x, y, 0, 1
+            inputs = RasterInputs(TEXCOORD0=np.column_stack((u[x], v[y])), POSITION0=pos,
+                                  VPOS=pos, VFACE=np.ones((len(x), 1), dtype=np.float32))
+            inputs.fragment_count = len(x)
+            inputs.derivative_signs = None
+            inputs.packed_quads = True
+            inputs.trace_hits = {}
+            yield x, y, pos[:, 2], inputs
+
+
 class TexturePass:
     def __init__(self, program, state, images):
         self.env = RasterEnvironment(program, state, FxTextureStore(program, self._missing_image), images)
@@ -192,7 +262,8 @@ class TexturePass:
         def shade(inputs):
             count = inputs.fragment_count
             lanes = len(next(iter(inputs.values())))
-            self.env.fragment_lanes = (count, inputs.derivative_signs) if inputs.derivative_signs is not None else None
+            if inputs.derivative_signs is not None or getattr(inputs, "packed_quads", False):
+                self.env.fragment_lanes = (count, inputs.derivative_signs)
             self.env.stage = 'ps'
             try:
                 outputs, discard = self._run_shader(writer.ps, inputs)
@@ -204,7 +275,7 @@ class TexturePass:
             pixel_depth = np.broadcast_to(depth.c[0], (lanes,))[:count] if depth is not None else None
             return colors, np.broadcast_to(discard, (lanes,))[:count], pixel_depth
 
-        raster = Rasterizer(target.width, target.height, derivatives=True, buffer=True)
+        raster = _QuadRasterizer(target.width, target.height, derivatives=True, buffer=True)
         raster.draw(positions, varyings, triangles, shade, {0: target}, DepthTarget(target.width, target.height), state)
         if raster.stats["passing_fragments"] != target.width * target.height:
             raise FxUnsupported(f"Buffer pass {writer.name} changes the full-screen raster coverage.")

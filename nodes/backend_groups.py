@@ -230,9 +230,10 @@ class MmeGroupCalls:
                 node.label = combine.label or "Vector " + operation.lower()
                 self.feed_value(node.inputs[0], as_vector(a))
                 self.feed_value(node.inputs[1], as_vector(b))
-            for link in links:
-                self.links.new(node.outputs[0], link.to_socket)
-                incoming[link.to_socket] = node.outputs[0]
+            # Replacing a link can invalidate its RNA handle immediately.
+            for target in [link.to_socket for link in links]:
+                self.links.new(node.outputs[0], target)
+                incoming[target] = node.outputs[0]
             changed = True
         self.block = saved_block
         return changed
@@ -670,7 +671,15 @@ class MmeGroupCalls:
                 folded = self.fold(lambda p, q, r: min(max(p, q), r), x, lo, hi)
                 if folded is not None:
                     return folded
-                return self.native_node("ShaderNodeClamp", name, {"clamp_type": "MINMAX"}, [("Value", x), ("Min", lo), ("Max", hi)], "Result")
+                # saturate(saturate(x)) is common at VS output boundaries.
+                # Only fold a second clamp with the very same limits.
+                limits = self.key(lo), self.key(hi)
+                if self.cache.get(("clamp_limits", self.key(x))) == limits:
+                    return x
+                result = self.native_node("ShaderNodeClamp", name, {"clamp_type": "MINMAX"},
+                                          [("Value", x), ("Min", lo), ("Max", hi)], "Result")
+                self.cache[("clamp_limits", self.key(result))] = limits
+                return result
 
             if lo_hi is not None:
                 a = args[0]

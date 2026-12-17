@@ -19,6 +19,24 @@ def check(label, ok):
         FAILED.append(label)
 
 
+def check_compositor_batch():
+    tree = bpy.data.node_groups.new("Batch test", "CompositorNodeTree")
+    names = ["NS_Diffusion", "NS_HgDOF", "NS_AutoLuminous_Full"]
+    nodes = ops_lib.append_compositors(tree, names, (12, 23))
+    check("compositor batch: independent nodes at cursor",
+          [n.node_tree.name for n in nodes] == names and tuple(nodes[0].location) == (12, 23))
+    before = set(bpy.data.node_groups)
+    try:
+        ops_lib.append_compositors(tree, [names[0], "NS_missing"], (12, 23))
+    except ValueError:
+        pass
+    check("compositor batch: missing selection leaves tree intact",
+          len(tree.nodes) == 3 and set(bpy.data.node_groups) == before)
+
+
+check_compositor_batch()
+
+
 def clear_groups():
     for group in list(bpy.data.node_groups):
         bpy.data.node_groups.remove(group)

@@ -85,6 +85,12 @@ def camera_projection(env):
     cached = getattr(env, "camera_wvp", None)
     if cached is not None:
         return cached
+    if env.vertex_fields and getattr(env, "defer_projection", False):
+        # Position recovery typically strips the whole camera transform.
+        # Keep distinct symbolic lanes until we know which outputs survive.
+        env.projection_node = env.backend.new("FunctionNodeSeparateMatrix")
+        env.camera_wvp = [MmeSock(socket) for socket in env.projection_node.outputs[:16]]
+        return env.camera_wvp
     builder = MmeGeoSceneCore(env.backend.tree, None, env.units, env.scene, None, {}, env.program)
     builder.B = env.backend
     camera = builder.camera_impl()

@@ -2,8 +2,10 @@ import bpy
 
 from ..common.constants import MME_OWNER_PROP, MME_PASS_KEY_PROP
 from ..common.log import log
+from ..runtime.cleanup import mme_free_groups
 from .geo_stages import mme_stage_sockets, mme_user_stage
 
+WRAP_PROP = "mme_wrap"
 FRAME_PREFIX = "NineSync Frame "
 STAGE_PREFIX = "NineSync Stage "
 PASS_NODE = "NineSync Pass"
@@ -234,13 +236,7 @@ def mme_owned_groups(tree):
 # user count, decides what is unused. The groups are freed tree first, so the groups inside lose that user before
 # they are checked.
 def mme_free_owned(tree):
-    for group in mme_owned_groups(tree):
-        try:
-            if group.use_fake_user or bpy.data.user_map(subset=[group])[group]:
-                continue
-            bpy.data.node_groups.remove(group)
-        except (ReferenceError, KeyError):
-            pass
+    mme_free_groups(mme_owned_groups(tree))
 
 
 # A rebuild removes the old pass objects before building, which would free their wrapper trees. The wrapper is held
@@ -248,7 +244,7 @@ def mme_free_owned(tree):
 def mme_stash_pass(obj):
     for modifier in getattr(obj, "modifiers", []):
         tree = modifier.node_group if modifier.type == "NODES" else None
-        if tree is not None and tree.get(MME_OWNER_PROP) and (FRAME_PREFIX + "source") in tree.nodes:
+        if tree is not None and tree.get(MME_OWNER_PROP) and (WRAP_PROP in tree or (FRAME_PREFIX + "source") in tree.nodes):
             tree.use_fake_user = True
             _STASH[obj.get(MME_PASS_KEY_PROP) or tree[MME_OWNER_PROP]] = tree
 
@@ -271,12 +267,12 @@ def mme_take_stash(owner, pass_key=None):
     return tree
 
 
-# Frees the held wrappers of passes the rebuild did not make again.
+# A removed, empty or fallback pass has no new wrapper to receive the
+# artist's work. Release the temporary hold and label the original for recovery.
 def mme_clear_stash():
     for tree in list(_STASH.values()):
         try:
-            tree.use_fake_user = False
-            mme_free_owned(tree)
+            mme_keep_previous(tree)
         except ReferenceError:
             continue
     _STASH.clear()
@@ -293,10 +289,13 @@ def mme_previous_wrapper(owner, name):
     return found[-1] if found else None
 
 
-# Keeps the old wrapper (renamed, with a fake user) when some of the user's nodes could not be carried over.
+# Labels the old wrapper for recovery and lets Blender purge it when unused.
 def mme_keep_previous(previous):
-    previous.name = "%s (your nodes, previous build)" % previous.name
-    previous.use_fake_user = True
+    suffix = " (your nodes, previous build)"
+    # Blender truncates ID names by byte count. Leave the recovery label
+    # readable even with long Japanese effect names.
+    previous.name = previous.name.encode("utf-8")[:63 - len(suffix)].decode("utf-8", "ignore") + suffix
+    previous.use_fake_user = False
     if MME_OWNER_PROP in previous:
         del previous[MME_OWNER_PROP]
-    log.warning("some stage nodes could not be carried over; the earlier tree is kept as '%s'", previous.name)
+    log.warning("the pass layout changed or disappeared; the earlier tree is kept as '%s'", previous.name)

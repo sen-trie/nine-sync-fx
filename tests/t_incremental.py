@@ -66,16 +66,67 @@ for backend in ("GEONODES", "PYTHON"):
             assert now[key].as_pointer() == ptr, "sibling object was replaced"
     print(backend, "damaged pass rebuilt alone, siblings kept their objects")
 
+    fixed = {key: child.as_pointer() for key, child in passes(r).items()
+             if not mb.mme_read_manifest(child)["build"]["inputs"]["loops"]}
+    assert 0 < len(fixed) < len(first)
+    previous = {key: child.modifiers["MME"].node_group.as_pointer() for key, child in passes(r).items()}
+    if backend == "GEONODES":
+        loop_key = next(key for key in first if key not in fixed)
+        wrapper = passes(r)[loop_key].modifiers["MME"].node_group
+        stage = wrapper.nodes["NineSync Stage source"].node_tree
+        for tree in (wrapper, stage):
+            marker = tree.nodes.new("ShaderNodeValue")
+            marker.name = "Artist value"
+            marker.outputs[0].default_value = 0.375
+        generated_id = wrapper.nodes["NineSync Pass"].node_tree.session_uid
     settings.mme_density = 0.5
     mb.mme_rebuild_effect(scene, r)
     rep = report(r)
-    assert len(rep["built"]) == len(first) and not rep["reused"], (backend, "density is shared: every pass must rebuild")
+    assert len(rep["built"]) + len(rep["reused"]) == len(first) and not rep["failed"]
+    reused = {child["mme_pass_key"]: child.as_pointer() for child in rep["reused"]}
+    assert fixed.items() <= reused.items()
+    for key, child in passes(r).items():
+        if key not in fixed:
+            assert json.loads(child[mb.MME_DRAW_PROP])["density"] == 0.5
+            if backend == "GEONODES":
+                assert key in reused and child.get("mme_density_layout")
+                assert child.modifiers["MME"].node_group.as_pointer() == previous[key]
+                assert len(child.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) == 2 * len(child.data.vertices)
+            else:
+                assert key not in reused
+    mb.mme_rebuild_effect(scene, r)
+    assert not report(r)["built"], "the updated density was not recorded"
+    if backend == "GEONODES":
+        assert wrapper.nodes["NineSync Pass"].node_tree.session_uid == generated_id
+        # Typical top-level edit outside all generated frames. A renamed
+        # frame must not make the whole tree ineligible for preservation.
+        wrapper.nodes["NineSync Frame source"].name = "My source"
+        custom = wrapper.interface.new_socket("Artist control", in_out="INPUT", socket_type="NodeSocketFloat")
+        custom_id = custom.identifier
+        group = wrapper.nodes["NineSync Pass"]
+        group.name = "My shader"
+        target = next(s for s in group.inputs if s.type == "VALUE" and s.is_linked)
+        target_name = target.name
+        adjust = wrapper.nodes.new("ShaderNodeMath")
+        adjust.name = "Artist adjustment"
+        adjust.operation = "ADD"
+        wrapper.links.new(target.links[0].from_socket, adjust.inputs[0])
+        wrapper.links.new(wrapper.nodes["NineSync Inputs"].outputs["Artist control"], adjust.inputs[1])
+        wrapper.links.new(adjust.outputs[0], target)
     settings.mme_density = 1.0
     mb.mme_rebuild_effect(scene, r)
     mb.mme_rebuild_effect(scene, r, force=True)
     rep = report(r)
     assert len(rep["built"]) == len(first) and not rep["reused"], "force rebuilds every pass"
-    print(backend, "density change and force rebuild regenerated all passes")
+    if backend == "GEONODES":
+        current = passes(r)[loop_key].modifiers["MME"].node_group
+        assert current == wrapper and current.nodes["NineSync Stage source"].node_tree == stage
+        assert current.nodes["My shader"].node_tree.session_uid != generated_id
+        assert current.nodes["My shader"].inputs[target_name].links[0].from_node == adjust
+        assert adjust.inputs[1].links[0].from_socket.identifier == custom_id
+        for tree in (current, stage):
+            assert tree.nodes["Artist value"].outputs[0].default_value == 0.375
+    print(backend, "density updated loop passes, force rebuilt generated passes")
 
     meta = mb.mme_param_meta(r)
     reads = {}
@@ -121,3 +172,18 @@ for backend in ("GEONODES", "PYTHON"):
     print(backend, "frame range change rebaked all passes")
 
 print("incremental build and bake checks passed")
+
+
+# A layout that can no longer be reused must not silently discard nodes
+# outside the edit frames. Exercise the migration path with an older version.
+settings.mme_backend = "GEONODES"
+root = bpy.data.objects["root_GEONODES"]
+earlier = passes(root)[loop_key].modifiers["MME"].node_group
+earlier["mme_wrap"] = 0
+mb.mme_rebuild_effect(scene, root, force=True)
+assert passes(root)[loop_key].modifiers["MME"].node_group != earlier
+assert not earlier.use_fake_user and "your nodes, previous build" in earlier.name
+assert earlier.nodes["My shader"].inputs[target_name].links[0].from_node == earlier.nodes["Artist adjustment"]
+earlier_name = earlier.name
+bpy.data.orphans_purge(do_recursive=True)
+assert bpy.data.node_groups.get(earlier_name) is None, "the previous build must be purgeable"

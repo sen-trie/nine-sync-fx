@@ -1,4 +1,5 @@
 import bpy
+import hashlib
 import json
 import numpy as np
 import time
@@ -114,9 +115,7 @@ def mme_pass_material(runtime, draw, state, label, owner, vs_outputs):
 
 # Attaches the material and stores what later stages need on the pass object (draw description, varyings,
 # uniforms, backend, vertex-shader parameters), then adds the uniform drivers.
-def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyings, uniforms, backend, pruned):
-    obj.data.materials.clear()
-    obj.data.materials.append(mat)
+def _record_draw(obj, draw, counts, density):
     obj[MME_DRAW_PROP] = json.dumps(
         {
             "order": draw.order,
@@ -127,6 +126,12 @@ def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyi
             "density": density,
         }
     )
+
+
+def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyings, uniforms, backend, pruned):
+    obj.data.materials.clear()
+    obj.data.materials.append(mat)
+    _record_draw(obj, draw, counts, density)
     obj[MME_VARYINGS_PROP] = json.dumps(varyings)
     obj[MME_UNIFORMS_PROP] = json.dumps(uniforms)
     obj[MME_BACKEND_PROP] = backend
@@ -144,7 +149,7 @@ def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyi
 # show, simplifies strips, then builds either
 # Geometry Nodes (the vertex shader as nodes) or, for 'PYTHON' and for shaders nodes cannot express, a mesh
 # evaluated by numpy each frame.
-def mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend="GEONODES", scene=None, *, pass_key=None):
+def mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend="GEONODES", scene=None, *, pass_key=None, density_pass=None):
     scene = scene or bpy.context.scene
     runtime.memory_budget = getattr(scene.ninesync_fx, "mme_memory_budget", "BALANCED")
     analysis_started = time.time()
@@ -225,7 +230,27 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
         vs_outputs = {k: len(v.c) for k, v in outputs.items() if k != "POSITION0" and fx_is_numeric(v.t)}
         mark = time.time()
         affine, affine_reason = mme_affine_plan(runtime, draw, state, src_one, density, tr_names, instances)
+        # GN reads density through a live scene driver. A density-only rebuild
+        # still probes the new instances, but can retain the complete pass if
+        # its compact mesh and all specialization decisions are identical.
+        source = (used, density) if getattr(scene.ninesync_fx, "mme_precull", True) else None
+        empty_reason = mme_empty_at_zero_tr(runtime, draw, state, data, probe_varyings, tr_names, instances, source)
         stage["alpha"] += time.time() - mark
+        layout = None
+        if draw.loops:
+            h = hashlib.sha256(src_one.tobytes())
+            h.update(repr((faces, bool(empty_reason), vs_outputs)).encode())
+            if affine is not None:
+                h.update(affine.refs.tobytes())
+                h.update(repr(affine.channels).encode())
+            layout = h.hexdigest()
+            if (density_pass is not None and density_pass.get("mme_density_layout") == layout
+                    and len(density_pass.data.vertices) == len(src_one)
+                    and len(density_pass.data.polygons) == len(faces)
+                    and density_pass.data.materials and density_pass.data.materials[0]
+                    and density_pass.modifiers[MME_GN_MODIFIER].node_group):
+                _record_draw(density_pass, draw, counts, density)
+                return density_pass
         mme_progress_within(0.8, "material")
         mat, varyings, uniforms, loop_attrs, note = mme_pass_material(runtime, draw, state, label, owner, vs_outputs)
         if affine is not None:
@@ -237,10 +262,6 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
         mme_progress_within(0.9, "node tree")
         try:
             started = time.time()
-            mark = time.time()
-            source = (used, density) if getattr(scene.ninesync_fx, "mme_precull", True) else None
-            empty_reason = mme_empty_at_zero_tr(runtime, draw, state, data, probe_varyings, tr_names, instances, source)
-            stage["alpha"] += time.time() - mark
             if empty_reason:
                 log.info("effect pass %s: empty while Tr = 0 (%s)", label, empty_reason)
             sprites = mme_is_sprite_mesh(runtime.positions[src_one], faces)
@@ -268,6 +289,8 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
                     var["id"] = obj.name
         mme_set_drivers(obj, modifier, drivers, defaults)
         mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyings, uniforms, "GEO", pruned)
+        if layout and "fallback" not in note:
+            obj["mme_density_layout"] = layout
         obj[MME_ORDER_PASS_PROP] = instanced is not None
         obj[MME_EDIT_PASS_PROP] = bool(sprites)
         log.info(

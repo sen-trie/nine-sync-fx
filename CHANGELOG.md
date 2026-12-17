@@ -4,6 +4,7 @@
 
 - Show accessory import progress in the 3D viewport.
 - Apply FX materials to multiple meshes, add several compositor effects at once, and adjust more material lighting settings.
+- Preserve custom Geometry Nodes edits and reuse compatible passes during rebuilds.
 
 ## 0.8.2
 

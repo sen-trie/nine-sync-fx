@@ -8,6 +8,7 @@ import types
 from ...common.constants import (
     ACCESSORY_UNIT,
     MME_BACKEND_PROP,
+    MME_BAKED_PROP,
     MME_CORE_FILE,
     MME_DRAW_PROP,
     MME_EDIT_OBJECT_PROP,
@@ -63,6 +64,7 @@ from ..manifest import (
     mme_pass_by_key,
     mme_pass_key,
     mme_record_build,
+    mme_read_manifest,
     mme_shared_inputs,
     mme_sig,
 )
@@ -198,7 +200,16 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             if old is not None:
                 mme_stash_pass(old)
             try:
-                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene, pass_key=key)
+                density_pass = None
+                if (old is not None and not force and not old.get(MME_BAKED_PROP)
+                        and old.get(MME_BACKEND_PROP) == "GEO"
+                        and [name for name, _, _ in changes] == ["density"]):
+                    build = mme_read_manifest(old)["build"]
+                    prior = build["inputs"]["density"]
+                    if mme_sig(dict(inputs, density=prior)) == build["sig"]:
+                        density_pass = old
+                obj = mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend, scene,
+                                     pass_key=key, density_pass=density_pass)
             except Exception as error:
                 if old is not None:
                     mme_unstash_pass(old)
@@ -218,7 +229,17 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                     log.warning("effect pass %s: the previous build is kept", label)
                 continue
             if old is not None:
-                mme_unstash_pass(old)
+                if obj is not None and obj.get(MME_BACKEND_PROP) == "GEO":
+                    mme_unstash_pass(old)
+                if obj == old:
+                    mme_drop_pass_bake(old)
+                    mme_record_build(old, key, sig, inputs, "GEO")
+                    existing.pop(key, None)
+                    children.append(old)
+                    produced.add(key)
+                    report["reused"].append(old)
+                    mme_log_action("SKIP BUILD", label, "density updated in place", "GEO", changes=changes, detail=detail)
+                    continue
                 names = (old.name, old.data.name if old.data is not None else "")
                 carried = (bool(getattr(old, MME_EDIT_OBJECT_PROP, False)), bool(getattr(old, MME_LIVE_OBJECT_PROP, False)))
                 mme_drop_pass_bake(old)
@@ -247,6 +268,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             mme_log_action("BUILD", label, reason, obj.get(MME_BACKEND_PROP, backend), time.time() - started, changes, detail)
         for key, old in list(existing.items()):
             if key not in produced:
+                mme_stash_pass(old)
                 mme_log_action("REMOVE", old.name, "draw is no longer planned or draws nothing", old.get(MME_BACKEND_PROP, ""))
                 mme_drop_pass_bake(old)
                 remove_accessory_children_single(old)

@@ -463,7 +463,7 @@ def mme_build_inputs(shared, runtime, draw, root, scene_controls):
         "textures": shared["textures"],
         "draw": [draw.technique.name or "", draw.fx_pass.name or "", draw.subset, draw.order],
         "loops": [[var, str(count), name] for var, count, name in draw.loops],
-        "density": shared["density"],
+        "density": shared["density"] if draw.loops else 1.0,
         "tolerance": shared["tolerance"],
         "precull": shared["precull"],
         "graph": [MME_GRAPH_VERSION, shared["particle_split"] if draw.loops and shared["backend"] != "PYTHON" else False],

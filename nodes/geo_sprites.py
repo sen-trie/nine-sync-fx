@@ -16,6 +16,7 @@ from ..common.constants import (
 from .core_library import mme_core_group
 from .user_frames import (
     PASS_NODE,
+    WRAP_PROP,
     mme_capture_frames,
     mme_free_owned,
     mme_keep_previous,
@@ -28,7 +29,7 @@ from .names import mme_group_name
 
 SPRITE_CORNERS = 4
 
-WRAP_PROP = "mme_wrap"
+PASS_MARKER = "mme_generated_pass_node"
 SPRITES_PROP = "mme_wrap_sprites"
 INPUTS_NODE = "NineSync Inputs"
 PARAMS_NODE = "NineSync Pass Inputs"
@@ -370,13 +371,14 @@ def mme_wrap_pass(top, name, owner, sprites, pass_key=None):
             return _wrap_pass(top, name, owner, sprites)
         if reused is not None:
             return reused
-    kept, lost = mme_capture_frames(previous) if previous is not None else ({}, 0)
+    kept, _lost = mme_capture_frames(previous) if previous is not None else ({}, 0)
     result = _wrap_pass(top, name, owner, sprites)
     if previous is not None:
-        if (mme_restore_frames(result[0], kept) if kept else 0) + lost:
-            mme_keep_previous(previous)
-        else:
-            mme_free_owned(previous)
+        if kept:
+            mme_restore_frames(result[0], kept)
+        # Frame migration cannot account for arbitrary top-level nodes,
+        # custom sockets or zones. Retain the original on layout changes.
+        mme_keep_previous(previous)
         result[0].name = name
     return result
 
@@ -415,9 +417,8 @@ def _sync_interface(outer, specs):
         if source is not None:
             _copy_socket(source, match)
         ordered.append(match)
-    for item in old:
-        if item.identifier not in used:
-            outer.interface.remove(item)
+    # Unmatched inputs may be artist controls. Keep their identifiers,
+    # drivers and links even if the regenerated pass no longer reads them.
     outputs = len([i for i in outer.interface.items_tree if i.item_type == "SOCKET" and i.in_out == "OUTPUT"])
     for position, item in enumerate(ordered):
         outer.interface.move(item, outputs + position)
@@ -431,14 +432,38 @@ def _reuse_wrapper(outer, top, owner, sprites):
         return None
     group, gin, params = outer.nodes.get(PASS_NODE), outer.nodes.get(INPUTS_NODE), outer.nodes.get(PARAMS_NODE)
     if group is None or group.bl_idname != "GeometryNodeGroup":
-        return None
-    if any(n is None or n.bl_idname != "NodeGroupInput" for n in (gin, params)):
+        candidates = [n for n in outer.nodes if n.bl_idname == "GeometryNodeGroup"
+                      and (n.get(PASS_MARKER) or (n.node_tree and n.node_tree.get(MME_OWNER_PROP) == owner))]
+        if len(candidates) != 1:
+            return None
+        group = candidates[0]
+    if any(n is not None and n.bl_idname != "NodeGroupInput" for n in (gin, params)):
         return None
     if sprites and (outer.nodes.get(INSTANCES_NODE) is None or outer.nodes.get(SWAP_NODE) is None):
         return None
     sockets, specs = _input_specs(top, sprites)
-    geometry_in = next((i.identifier for i in sockets if i.socket_type == "NodeSocketGeometry"), None)
-    source = next((link.from_socket for s in group.inputs if s.type == "GEOMETRY" for link in s.links), None)
+    # Save input wiring before changing the group. Socket identifiers can
+    # change when a shader adds a parameter, so match by name, type and
+    # occurrence. Never hold NodeLinks across a tree mutation.
+    saved = {}
+    for socket in group.inputs:
+        if not socket.enabled:
+            continue
+        source = next((link.from_socket for link in socket.links), None)
+        if source is not None:
+            wiring = (source.node, source.identifier)
+        else:
+            value = getattr(socket, "default_value", None)
+            if value is not None and socket.type in {"VECTOR", "RGBA", "ROTATION"}:
+                value = tuple(value)
+            wiring = (None, value)
+        saved.setdefault((socket.name, socket.type), []).append(wiring)
+    if gin is None:
+        gin = _node(outer, "NodeGroupInput", -1275, 0)
+        gin.name = INPUTS_NODE
+    if params is None:
+        params = _node(outer, "NodeGroupInput", -815, -130)
+        params.name = PARAMS_NODE
     targets = [link.to_socket for s in group.outputs for link in s.links]
     old_top = group.node_tree
     identifiers = _sync_interface(outer, specs)
@@ -446,7 +471,9 @@ def _reuse_wrapper(outer, top, owner, sprites):
     live_input = identifiers[len(sockets)]
     edit_input = identifiers[len(sockets) + 1] if sprites else None
     group.node_tree = top
-    group.label = "MME Pass: " + outer.name[len("MME "):]
+    group[PASS_MARKER] = True
+    if group.label.startswith("MME Pass: "):
+        group.label = "MME Pass: " + outer.name[len("MME "):]
     for socket in group.inputs:
         for link in list(socket.links):
             outer.links.remove(link)
@@ -456,10 +483,18 @@ def _reuse_wrapper(outer, top, owner, sprites):
     link = outer.links.new
     for old, new in mapping.items():
         target = next(s for s in group.inputs if s.identifier == old)
-        if old == geometry_in and source is not None:
-            link(source, target)
-        else:
-            link(next(s for s in params.outputs if s.identifier == new), target)
+        prior = saved.get((target.name, target.type))
+        if prior:
+            node, identifier = prior.pop(0)
+            if node is None:
+                if identifier is not None:
+                    target.default_value = identifier
+                continue
+            source = next((s for s in node.outputs if s.identifier == identifier), None)
+            if source is not None:
+                link(source, target)
+                continue
+        link(next(s for s in params.outputs if s.identifier == new), target)
     for target in targets:
         link(group.outputs[0], target)
     _hide_unlinked(gin, params)
@@ -518,6 +553,7 @@ def _wrap_pass(top, name, owner, sprites):
         gout = _node(outer, "NodeGroupOutput", bake_x + 460, y + 65)
         group = _node(outer, "GeometryNodeGroup", -600, y, "MME Pass: " + name[len("MME "):], node_tree=top, width=300)
         group.name = PASS_NODE
+        group[PASS_MARKER] = True
         geometry_in = next((i.identifier for i in sockets if i.socket_type == "NodeSocketGeometry"), None)
         for old, new in mapping.items():
             target = next(s for s in group.inputs if s.identifier == old)

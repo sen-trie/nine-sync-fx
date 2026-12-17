@@ -24,8 +24,23 @@ def build(backend):
     for c in kids: c.scale = (mb.ACCESSORY_UNIT,) * 3
     return r
 
+progress = sys.modules[pkg.__name__ + ".runtime.progress"]
 for backend in ("GEONODES", "PYTHON"):
-    r = build(backend)
+    updates = []
+    draw = progress.mme_progress_draw
+
+    def capture(force=False):
+        state = progress._mme_state["progress"]
+        updates.append((state["index"] + state["within"]) / state["count"])
+        draw(force)
+
+    progress.mme_progress_draw = capture
+    try:
+        r = build(backend)
+    finally:
+        progress.mme_progress_draw = draw
+    assert progress._mme_state["progress"] is None
+    assert updates and updates[-1] == 1.0, "import progress did not reach completion"
     first = passes(r)
     assert len(first) >= 2, (backend, "expected two passes", len(first))
     assert all(mb.mme_read_manifest(p) for p in first.values()), "every pass carries a manifest"

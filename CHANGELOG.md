@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- Show accessory import progress in the 3D viewport.
+
 ## 0.8.2
 
 - Revised descriptions for compositor assets and removed demo assets.

@@ -76,6 +76,7 @@ from ..progress import (
     mme_progress_begin,
     mme_progress_end,
     mme_progress_step,
+    mme_progress_within,
 )
 from ..runtime import MmeRuntime
 from ..inputs.variants import mme_build_variants
@@ -163,7 +164,7 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
     effect_started = time.time()
     base = short_name(root.get("mme_acc_name", acc.name if acc is not None else root.name), 24)
     emitted = [d for d in runtime.draws if d.target == "" and d.kind == "geometry"]
-    owns = mme_progress_begin(bpy.context, "NineSync building %s" % base, len(emitted))
+    owns = mme_progress_begin(bpy.context, "NineSync building %s" % base, len(emitted), accessory=True)
     try:
         for index, draw in enumerate(emitted):
             label = "%s_%s_%s" % (base, draw.technique.name or "tech", draw.fx_pass.name or str(draw.order))
@@ -237,6 +238,8 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                 report["empty"] += 1
                 mme_log_action("BUILD", label, "%s; draws nothing visible" % reason, backend, time.time() - started, changes, detail)
                 continue
+            # Show finished passes at their final scale between redraws.
+            obj.scale = (ACCESSORY_UNIT * unit,) * 3
             mme_record_build(obj, key, sig, inputs, obj.get(MME_BACKEND_PROP, backend))
             children.append(obj)
             produced.add(key)
@@ -249,6 +252,9 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                 remove_accessory_children_single(old)
                 report["removed"] += 1
         mme_group_effect_frames(runtime)
+        if owns:
+            mme_progress_within(1.0, "%d built, %d reused, %d failed" % (
+                len(report["built"]), len(report["reused"]), report["failed"]), force=True)
     finally:
         if owns:
             mme_progress_end()

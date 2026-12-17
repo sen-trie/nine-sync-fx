@@ -4,6 +4,23 @@ import types
 
 mesh_mod = sys.modules[pkg.__name__ + ".accessories.mesh"]
 bundled_name = pkg.__name__ + ".x_importer_bundled"
+from ninesync_fx.accessories.standalone_import import import_plain_accessory
+from ninesync_fx.runtime.progress import mme_progress_begin, mme_progress_end
+from ninesync_fx.common.state import _mme_state
+
+for nested in (False, True):
+    if nested:
+        assert mme_progress_begin(bpy.context, "Outer import", 2)
+    owner = _mme_state.get("progress")
+    try:
+        import_plain_accessory(bpy.context, os.path.join(FIX, "missing_file.x"), 1.0)
+        raise AssertionError("A missing accessory must fail")
+    except FileNotFoundError:
+        assert _mme_state.get("progress") is owner
+    finally:
+        if nested:
+            mme_progress_end()
+
 real_names = mesh_mod.loaded_addon_names
 calls = []
 

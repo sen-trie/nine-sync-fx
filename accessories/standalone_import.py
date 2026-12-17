@@ -17,6 +17,7 @@ from ..common.scene_utils import (
     short_name,
 )
 from ..runtime.effect_files import mme_find_effect
+from ..runtime.progress import mme_progress_begin, mme_progress_end, mme_progress_within
 from ..runtime.update import mme_update_scene
 from ..xfile.cache import (
     parse_x_bytes,
@@ -78,18 +79,37 @@ def standalone_accessory(path, key):
 
 # Import without an effect: mesh (or importer add-on result) under an empty placed at the 3D cursor.
 def import_plain_accessory(context, path, unit):
+    owns = mme_progress_begin(context, "Importing %s" % os.path.basename(path), 1,
+                              accessory=True, initial_detail="Reading file")
+    try:
+        root = _import_plain_accessory(context, path, unit, owns)
+        if owns:
+            mme_progress_within(1.0, "Ready", force=True)
+        return root
+    finally:
+        if owns:
+            mme_progress_end()
+
+
+def _import_plain_accessory(context, path, unit, owns):
     with open(path, "rb") as handle:
         raw = handle.read()
     name = os.path.basename(path)
     collection = context.collection or context.scene.collection
     if x_header_mode(raw) == "txt":
+        if owns:
+            mme_progress_within(0.1, "Reading mesh data", force=True)
         xscene = parse_x_bytes(raw)
         for note in xscene.warnings:
             log.warning("accessory '%s': %s", name, note)
+        if owns:
+            mme_progress_within(0.5, "Building mesh and materials", force=True)
         child = create_x_object(short_name(name, 40) + "_mesh", xscene, os.path.dirname(path), context.scene.ninesync_fx)
         collection.objects.link(child)
         children = [child]
     else:
+        if owns:
+            mme_progress_within(0.1, "Importing mesh", force=True)
         children = import_x_with_addon(path)
         for child in children:
             for owner in list(child.users_collection):

@@ -296,6 +296,7 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
     src = src[alive]
     inst = inst[alive]
     data = MmePassData(draw, src, inst, mme_loop_values(draw, inst, density), runtime)
+    mme_progress_within(0.8, "evaluating vertices")
     outputs, _ex = mme_run_vs(runtime, data, state)
     vs_outputs = {k: len(v.c) for k, v in outputs.items() if k != "POSITION0" and fx_is_numeric(v.t)}
     world, culled = mme_clip_world(outputs, state, data.count)
@@ -306,6 +307,7 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
     mme_set_attribute(mesh, MME_ATTR_CULL, culled.astype(np.float32))
     for var, values in data.loop_values.items():
         mme_set_attribute(mesh, MME_LOOP_PREFIX + var, values)
+    mme_progress_within(0.9, "material")
     mat, varyings, uniforms, _loop_attrs, note = mme_pass_material(runtime, draw, state, label, owner, vs_outputs)
     obj = mme_pass_object(label, mesh, collection, root)
     modifier = obj.modifiers.new(MME_GN_MODIFIER, "NODES")

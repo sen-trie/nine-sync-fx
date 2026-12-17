@@ -69,9 +69,38 @@ def mme_quiet_redraw():
             os.close(copy)
 
 
+def _draw_accessory_progress(progress):
+    # DRAW_WIN_SWAP draws each viewport. Keep the overlay inside its region.
+    import blf
+
+    region = bpy.context.region
+    lines = progress.get("lines")
+    if not lines or region is None or region.width < 160 or region.height < 100:
+        return
+    scale = bpy.context.preferences.system.ui_scale
+    font = 0
+    blf.size(font, 14 * scale)
+    blf.enable(font, blf.SHADOW)
+    try:
+        blf.shadow(font, 5, 0, 0, 0, 1)
+        blf.shadow_offset(font, 1, -1)
+        for i, line in enumerate(lines):
+            if not line:
+                continue
+            while line and blf.dimensions(font, line)[0] > region.width - 32:
+                line = line[:-1]
+            x = (region.width - blf.dimensions(font, line)[0]) / 2
+            blf.position(font, x, region.height - (48 + 21 * i) * scale, 0)
+            color = (0.52, 0.92, 1.0, 1.0) if i == 1 else (1, 1, 1, 1)
+            blf.color(font, *color)
+            blf.draw(font, line)
+    finally:
+        blf.disable(font, blf.SHADOW)
+
+
 # Starts the shared progress state; returns False if another operation already owns it, so nested operations
 # do not fight over the status bar.
-def mme_progress_begin(context, title, count, start=0, end=0):
+def mme_progress_begin(context, title, count, start=0, end=0, *, accessory=False, initial_detail=""):
     if _mme_state.get("progress") is not None or _mme_state.get("integrated"):
         return False
     _mme_state["progress"] = {
@@ -80,18 +109,24 @@ def mme_progress_begin(context, title, count, start=0, end=0):
         "index": 0,
         "label": "",
         "within": 0.0,
-        "detail": "",
+        "detail": initial_detail,
         "start": start,
         "end": end,
         "drawn": 0.0,
         "began": time.time(),
     }
+    if accessory and not bpy.app.background:
+        progress = _mme_state["progress"]
+        progress["overlay"] = bpy.types.SpaceView3D.draw_handler_add(
+            _draw_accessory_progress, (progress,), "WINDOW", "POST_PIXEL")
     wm, _workspace = mme_progress_targets()
     try:
         wm.progress_begin(0, 100)
     except (AttributeError, RuntimeError, ReferenceError):
         pass
-    mme_progress_draw(force=True)
+    # Pass builds immediately draw their first named step.
+    if not accessory or initial_detail:
+        mme_progress_draw(force=True)
     return True
 
 
@@ -108,13 +143,13 @@ def mme_progress_step(index, label):
 
 
 # Progress inside the current pass (0 to 1) with a short description.
-def mme_progress_within(within, detail=""):
+def mme_progress_within(within, detail="", *, force=False):
     progress = _mme_state.get("progress")
     if progress is None:
         return
-    progress["within"] = max(0.0, min(1.0, within))
+    progress["within"] = max(progress["within"], min(1.0, within))
     progress["detail"] = detail
-    mme_progress_draw()
+    mme_progress_draw(force)
 
 
 # Progress for a bake, from the current frame.
@@ -150,6 +185,8 @@ def mme_progress_draw(force=False):
     if not force and now - progress["drawn"] < MME_PROGRESS_REDRAW:
         return
     progress["drawn"] = now
+    if "overlay" in progress:
+        progress["lines"] = (parts[0], parts[1], "   ".join(parts[2:]))
     try:
         workspace.status_text_set("  ".join(parts))
     except (AttributeError, RuntimeError, ReferenceError):
@@ -164,6 +201,11 @@ def mme_progress_end():
     _mme_state["progress"] = None
     if progress is None:
         return
+    if "overlay" in progress:
+        bpy.types.SpaceView3D.draw_handler_remove(progress.pop("overlay"), "WINDOW")
+        for area in getattr(bpy.context.screen, "areas", ()):
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
     wm, workspace = mme_progress_targets()
     try:
         wm.progress_end()

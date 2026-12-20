@@ -158,6 +158,14 @@ def mme_bake_pass(context, obj, start, end, settings, force=False):
     if staging is not None:
         final = mme_store_publish(staging, address, start, end)
         if final is not None:
+            # Publishing moves the files. Some builds retain the staging
+            # paths in the modifier cache even after setting bake.directory.
+            # Release that cache while it still points to the now-empty
+            # private staging directory, before attaching the shared files.
+            with context.temp_override(object=obj, active_object=obj, selected_objects=[obj]):
+                bpy.ops.object.geometry_node_bake_delete_single(
+                    session_uid=obj.session_uid, modifier_name=modifier.name, bake_id=bake.bake_id
+                )
             _point_at(modifier, bake, final)
             ok, detail_text = mme_bake_storage(obj, settings, (start, end))
             if ok is False:

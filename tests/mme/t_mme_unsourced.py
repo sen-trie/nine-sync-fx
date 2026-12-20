@@ -5,12 +5,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from paths import FIXTURES
 from harness_fx import bpy, mb, setup_scene
 
 
-FIX = Path(__file__).parent / "fixtures" / "mme" / "triangle"
+FIX = FIXTURES / "mme" / "triangle"
 
 
 def imported(folder):

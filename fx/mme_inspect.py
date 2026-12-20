@@ -1,6 +1,7 @@
 from .annotations import fx_annotation
 from .entry import fx_entry
 from .errors import FxUnsupported
+from .particle_buffer import bind_particle_buffer
 from .params import fx_pass_reads, fx_unsourced_reads, fx_vs_globals
 from .semantics import FX_MATERIAL_SEMANTICS, fx_classify_global, fx_is_render_target, fx_sampler_slot
 from .techniques import (
@@ -64,11 +65,15 @@ def inspect_techniques(program, report, unsupported):
             all_reads.update(p["reads"])
             post |= p["kind"] == "buffer"
             all_commands.extend(p["commands"])
+        plan = getattr(program, "particle_buffer", None)
+        grid = plan is not None and plan.writer in tech.passes
         for key, value in all_commands:
             if key == "loopbycount":
                 loop = True
             elif key in {"rendercolortarget", "rendercolortarget0"} and value:
                 routed = True
+            elif grid and key in {"rendercolortarget1", "renderdepthstenciltarget"}:
+                continue
             elif key == "scriptexternal" or (key.startswith(("rendercolortarget", "renderdepthstenciltarget")) and value):
                 routed = True
                 unsupported.add(f"{key}={value}")
@@ -135,11 +140,13 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
     targets = set()
     modes = set()
     warnings = report["warnings"]
+    subsets = max(1, mesh["subsets"]) if mesh else 1
+    draws = fx_plan_draws(program, subsets)
+    program = bind_particle_buffer(program, draws)
+    buffer = getattr(program, "particle_buffer", None)
     reads, loop, post, routed, shadow = inspect_techniques(program, report, unsupported)
     material, post_order, external_target = inspect_globals(
         program, reads, report, resource, controller, routing, unsupported, dependencies)
-    subsets = max(1, mesh["subsets"]) if mesh else 1
-    draws = fx_plan_draws(program, subsets)
     report["draws"] = [
         {"technique": d.technique.name, "pass": d.fx_pass.name, "subset": d.subset,
          "kind": d.kind, "target": d.target, "loops": d.loops}
@@ -150,7 +157,7 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
         dependencies.add("D4")
     if dependencies & {"D3", "D5", "D6"} or ("D4" in dependencies and unsupported):
         targets.add("SCENE_RENDER")
-    if post or post_order:
+    if (post and not buffer) or post_order:
         dependencies.add("D3")
         targets.add("FULLSCREEN_POST")
         modes.add("A5")
@@ -174,7 +181,7 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
         if d.target:
             first_write.setdefault(d.target, d.order)
     for d in draws:
-        if d.kind != "buffer":
+        if buffer or d.kind != "buffer":
             continue
         stale = sorted(n for n in fx_pass_reads(program, d.fx_pass) & buffer_targets if first_write[n] >= d.order)
         if stale:
@@ -202,22 +209,30 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
         blockers.add("binary/compressed .x effect geometry")
     if mesh and mesh["format"] == "txt" and not mesh["faces"] and geometry:
         warnings.append("Geometry pass has no drawable mesh faces")
-    if "D4" in dependencies and "SCENE_RENDER" not in targets:
+    if not buffer and "D4" in dependencies and "SCENE_RENDER" not in targets:
         warnings.append("Color target routing: check matching earlier geometry writers and texture sampling")
         if not geometry:
             targets.add("SCENE_RENDER")
     for name in reads:
         if program.globals[name].semantic == "ANIMATEDTEXTURE":
-            unsupported.add(f"{name}: animated texture samples return black")
+            texture = program.globals[name]
+            seek = program.globals.get(fx_annotation(texture, "SeekVariable", program, None))
+            if (seek and seek.semantic == "TIME" and seek.type == "float"
+                    and fx_annotation(texture, "ResourceName", program, None)):
+                warnings.append(f"{name}: animated sampling requires a supported pixel shader sampler")
+            else:
+                unsupported.add(f"{name}: animated texture requires a resource and scalar TIME seek")
     unsupported |= blockers
     report.update(dependencies=sorted(dependencies), target_kinds=sorted(targets or {"UNKNOWN"}),
                   package_modes=sorted(modes), unsupported=sorted(unsupported))
     buildable = bool(geometry and mesh and mesh["faces"] and not blockers)
-    skipped = [d.label for d in draws if d.kind == "buffer"]
+    skipped = [] if buffer else [d.label for d in draws if d.kind == "buffer"]
     report["reads_material_texture"] = any(program.globals[n].semantic == "MATERIALTEXTURE" for n in reads)
     local = buildable or "MODEL_MATERIAL" in targets
     report["partial"] = local and bool(targets & {"SCENE_RENDER", "FULLSCREEN_POST"})
     report["skipped_draws"] = skipped
+    if buffer:
+        report["particle_buffer"] = {"points": buffer.count, "data": buffer.data, "order": buffer.order}
     if report["partial"]:
         warnings.append("Partial: local shading can convert; full-screen and scene passes would be skipped")
     if buildable:
@@ -229,7 +244,7 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
             except FxUnsupported as error:
                 report["dry_run"] = "failed"
                 warnings.append(str(error))
-        if any(d["loops"] for d in report["draws"]):
+        if any(d.loops for d in geometry):
             warnings.append("Looped geometry: measure realized vertex count and playback")
     if targets & {"SCENE_RENDER", "FULLSCREEN_POST"} and not local:
         prediction = "D"

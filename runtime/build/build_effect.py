@@ -195,6 +195,8 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
                     report["empty"] += 1
                 mme_log_action(action, label, reason, old.get(MME_BACKEND_PROP, "") if old is not None else "", changes=changes, detail=detail)
                 continue
+            if getattr(runtime.program, "particle_buffer", None):
+                yield index / len(emitted), "Precalculating particle buffer"
             own = mme_capture_pass(old) if old is not None else None
             started = time.time()
             if old is not None:
@@ -278,6 +280,8 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
             mme_progress_within(1.0, "%d built, %d reused, %d failed" % (
                 len(report["built"]), len(report["reused"]), report["failed"]), force=True)
     finally:
+        runtime.subset_geometry = None
+        runtime.build_digests = None
         if owns:
             mme_progress_end()
     root["mme_empty_passes"] = json.dumps(empties_now)
@@ -298,12 +302,15 @@ def mme_build_effect_steps(scene, collection, settings, acc, root, x_path, fx_pa
     covered = {d.subset for d in runtime.draws}
     uncovered = [s for s in range(len(runtime.materials)) if s not in covered]
     offscreen = sorted({d.target for d in runtime.draws if d.target})
-    fullscreen = [d.label for d in runtime.draws if d.kind == "buffer"]
+    buffer = getattr(runtime.program, "particle_buffer", None)
+    fullscreen = [] if buffer else [d.label for d in runtime.draws if d.kind == "buffer"]
     skipped = [*(f"{label} (full-screen draw)" for label in fullscreen),
                *(f"{d.label} (fixed-function draw)" for d in emitted if d.fx_pass.vs is None),
                *report["errors"]]
     skipped = list(dict.fromkeys(skipped))
-    if offscreen:
+    if getattr(runtime.program, "particle_projection", None):
+        skipped.append("Particle blur uses the current projection for both samples. Camera and object motion are omitted.")
+    if offscreen and not buffer:
         log.info(
             "effect '%s': offscreen targets %s are emulated by drawing their source shading directly",
             os.path.basename(fx_path),

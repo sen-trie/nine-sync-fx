@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tools.mme.package import scan_package
@@ -19,6 +19,17 @@ FIX = ROOT / "tests" / "fixtures" / "mme"
 
 
 class AnalyzerTests(unittest.TestCase):
+    def test_nested_windows_include_spelling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Shader" / "Shared").mkdir(parents=True)
+            (root / "Shader" / "Shared" / "Color.fxh").write_text("float4 Tint;")
+            (root / "color.fx").write_text(
+                '#include "shader\\SHARED\\color.fxh"\ntechnique T { pass P {} }')
+            effect = scan_package(root)["effects"][0]
+            self.assertEqual(effect["stage"], "PARSED")
+            self.assertEqual([p.lower() for p in effect["includes"]], ["shader/shared/color.fxh"])
+
     def test_textured_geometry(self):
         report = scan_package(FIX / "triangle")
         self.assertEqual(report["target_kinds"], ["ACCESSORY_GEOMETRY"])
@@ -41,7 +52,7 @@ class AnalyzerTests(unittest.TestCase):
             shader.write_text("texture unused : ANIMATEDTEXTURE;\n" +
                               shader.read_text().replace("MATERIALTEXTURE", "ANIMATEDTEXTURE"))
             effect = scan_package(root)["effects"][0]
-            self.assertEqual(effect["unsupported"], ["albedo: animated texture samples return black"])
+            self.assertEqual(effect["unsupported"], ["albedo: animated texture requires a resource and scalar TIME seek"])
 
     def test_probe_failure_keeps_diagnostic(self):
         with tempfile.TemporaryDirectory() as tmp:

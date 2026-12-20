@@ -116,8 +116,14 @@ def fx_vs_globals(program, passes=None, stages=("vs",), global_names=()):
     stack = [("id", name) for name in global_names]
     if passes is None:
         passes = [fx_pass for technique in program.techniques for fx_pass in technique.passes]
+    plan = getattr(program, "particle_buffer", None)
     for technique in [None]:
         for fx_pass in passes:
+            if plan and "vs" in stages and fx_pass is plan.reader:
+                writer, args = fx_entry(program, plan.writer.ps)
+                stack.extend((writer.body, args))
+                if plan.depth_matrix:
+                    stack.append(("id", plan.depth_matrix))
             for stage in stages:
                 entry = getattr(fx_pass, stage, None)
                 if entry is None:
@@ -128,9 +134,24 @@ def fx_vs_globals(program, passes=None, stages=("vs",), global_names=()):
                     stack.append(function.body)
                 stack.append(args)
 
-    def walk(node):
+    def walk(node, hidden=frozenset()):
         if isinstance(node, tuple):
-            if len(node) > 1 and node[0] == "id" and isinstance(node[1], str):
+            if node and node[0] == "block":
+                # A local sample can share its name with a global texture.
+                # Read initializers before hiding each name, and keep the
+                # scope local to this block, including when visiting callees.
+                scope = set(hidden)
+                for statement in node[1]:
+                    if statement and statement[0] == "decl":
+                        for name, array, init in statement[2]:
+                            walk(array, scope)
+                            walk(init, scope)
+                            if name in program.globals:
+                                scope.add(name)
+                    else:
+                        walk(statement, scope)
+                return
+            if len(node) > 1 and node[0] == "id" and isinstance(node[1], str) and node[1] not in hidden:
                 names.add(node[1])
             if len(node) > 1 and node[0] == "call" and isinstance(node[1], str):
                 for function in program.functions.get(node[1], []):
@@ -138,10 +159,10 @@ def fx_vs_globals(program, passes=None, stages=("vs",), global_names=()):
                         seen.add(id(function))
                         stack.append(function.body)
             for item in node:
-                walk(item)
+                walk(item, hidden)
         elif isinstance(node, list):
             for item in node:
-                walk(item)
+                walk(item, hidden)
 
     visited = set()
     while stack:
@@ -252,6 +273,9 @@ def fx_unsourced_reads(program, draws):
         if d.kind != "geometry" or d.target:
             continue
         reads = fx_pass_reads(program, d.fx_pass)
+        plan = getattr(program, "particle_buffer", None)
+        if plan and d.fx_pass is plan.reader:
+            reads -= {plan.data, plan.order}
         found.extend((d, name, "buffer") for name in sorted(reads & computed - captured))
         found.extend((d, name, "capture") for name in sorted(reads & (captured - drawn)))
     return found

@@ -16,7 +16,9 @@ from ..fx.types import (
     fx_is_numeric,
     fx_resolve_type,
 )
+from ..fx.textures import fx_sampler_texture_global
 from .images import mme_node_sample
+from .particle_buffer import sample_buffer
 
 
 # Environment for vertex shaders on Geometry Nodes. Runtime values become group inputs recorded in 'needs';
@@ -66,6 +68,11 @@ class MmeGeoEnv:
         return ex.convert(FxValue(("f", dims), comps), t)
 
     def sample(self, ex, info, u, v, lod):
+        plan = getattr(self.program, "particle_buffer", None)
+        if plan:
+            target = fx_sampler_texture_global(self.program, info)
+            if target and target.name in (plan.data, plan.order):
+                return sample_buffer(ex.B, self.needs, plan, target.name, u, v)
         return mme_node_sample(self, ex, info, u, v)
 
 

@@ -5,6 +5,8 @@ import os
 import re
 import time
 
+from ..fx.annotations import fx_annotation
+from ..fx.textures import fx_find_file
 from ..common.animation import iter_fcurves
 from ..common.constants import (
     LIGHT_COLLECTION,
@@ -399,6 +401,14 @@ def mme_write_manifest(obj, manifest):
     obj[MME_MANIFEST_PROP] = canonical(manifest)
 
 
+def mme_build_digests(runtime):
+    snapshot = getattr(runtime, "build_digests", None)
+    if snapshot is not None:
+        return snapshot
+    return (tuple(file_digest(name) for name in runtime.program.files),
+            file_digest(runtime.x_path), mme_texture_digest(runtime))
+
+
 def mme_texture_digest(runtime):
     return digest(_texture_files(runtime))
 
@@ -407,6 +417,10 @@ def _texture_files(runtime):
     out = {}
     for g in runtime.program.globals.values():
         path = runtime.textures.resource_path(g) if getattr(g, "semantic", None) not in ("MATERIALTEXTURE",) else None
+        if g.semantic == "ANIMATEDTEXTURE":
+            name = fx_annotation(g, "ResourceName", runtime.program, None)
+            if isinstance(name, str) and name:
+                path = fx_find_file(runtime.program.folder, name)
         if path:
             out[os.path.basename(path)] = file_digest(path)
     return out
@@ -416,10 +430,15 @@ def _texture_files(runtime):
 # settings, animation samples, controls and the root's opacity and scale. Computed once per build.
 def mme_shared_inputs(runtime, root, settings, backend, unit, controls, variants_pack):
     files = [file_digest(path) for path in runtime.program.files]
+    x = file_digest(runtime.x_path)
+    textures = mme_texture_digest(runtime)
+    # The manifest, alpha gates and visibility caches describe the same
+    # source snapshot. A rebuild creates a new runtime and hashes it anew.
+    runtime.build_digests = (tuple(files), x, textures)
     return {
         "fx": digest(files),
-        "x": file_digest(runtime.x_path),
-        "textures": digest(_texture_files(runtime)),
+        "x": x,
+        "textures": textures,
         "density": float(settings.mme_density),
         "tolerance": float(getattr(settings, "mme_tolerance", 0.0)),
         "precull": bool(getattr(settings, "mme_precull", True)),
@@ -475,6 +494,10 @@ def mme_build_inputs(shared, runtime, draw, root, scene_controls):
         "light": shared["light"],
         "material": _material_inputs(runtime, draw.subset),
     }
+    if plan := getattr(program, "particle_buffer", None):
+        inputs["particle_buffer"] = [1, plan.size, plan.data, plan.order]
+    if projection := getattr(program, "particle_projection", None):
+        inputs["particle_projection"] = projection
     unverifiable = []
     for name in sorted(reads):
         if name in params and name in meta:

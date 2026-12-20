@@ -3,10 +3,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from paths import FIXTURES
 from harness_fx import bpy, key_tr, mb, np, setup_scene
 
-triangle = Path(__file__).parent / "fixtures" / "mme" / "triangle" / "triangle.x"
+triangle = FIXTURES / "mme" / "triangle" / "triangle.x"
 scene, _, _, camera = setup_scene()
 
 shader = """

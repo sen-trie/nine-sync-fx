@@ -4,6 +4,7 @@ import json
 import numpy as np
 import time
 
+from ...nodes.core_library import group_batch
 from ...common.constants import (
     MME_ATTR_CULL,
     MME_ATTR_INST,
@@ -86,15 +87,33 @@ from ..vs_eval import (
 # Faces of the draw's material subset, vertices renumbered (face order reversed), loop counts under the
 # current density and the instance count.
 def mme_pass_geometry(runtime, draw, density):
-    subset_faces = [f for f, s in zip(runtime.faces, runtime.face_subsets) if s == draw.subset]
+    # Sibling passes frequently draw the same subset. Only the visibility
+    # mask and instance count are pass-specific. Never mutate cached faces.
+    cache = getattr(runtime, "subset_geometry", None)
+    if cache is None:
+        cache = runtime.subset_geometry = {}
+    if draw.subset not in cache:
+        cache[draw.subset] = _subset_geometry(runtime, draw.subset)
+    subset = cache[draw.subset]
+    if subset is None:
+        return None
+    counts = [mme_loop_count(count, density) for _var, count, _name in draw.loops]
+    return *subset, counts, int(np.prod(counts)) if counts else 1
+
+
+def _subset_geometry(runtime, subset):
+    indices = np.flatnonzero(np.asarray(runtime.face_subsets) == subset)
+    subset_faces = [runtime.faces[i] for i in indices.tolist()]
     if not subset_faces:
         return None
+    if all(len(face) == 3 for face in subset_faces):
+        corners = np.asarray(subset_faces, dtype=np.int64)
+        used, inverse = np.unique(corners.ravel(), return_inverse=True)
+        return used, list(map(tuple, inverse.reshape(-1, 3)[:, ::-1].tolist()))
     used = np.unique(np.concatenate([np.asarray(f, dtype=np.int64) for f in subset_faces]))
     remap = {int(v): i for i, v in enumerate(used)}
     local_faces = [tuple(remap[int(v)] for v in reversed(f)) for f in subset_faces]
-    counts = [mme_loop_count(count, density) for _var, count, _name in draw.loops]
-    instances = int(np.prod(counts)) if counts else 1
-    return used, local_faces, counts, instances
+    return used, local_faces
 
 
 # Pixel shader material for a pass; if the shader cannot be converted, a plain material is used and the vertex
@@ -149,6 +168,7 @@ def mme_finish_pass(obj, runtime, draw, root, scene, counts, density, mat, varyi
 # show, simplifies strips, then builds either
 # Geometry Nodes (the vertex shader as nodes) or, for 'PYTHON' and for shaders nodes cannot express, a mesh
 # evaluated by numpy each frame.
+@group_batch()
 def mme_build_pass(runtime, draw, state, root, collection, unit, density, label, backend="GEONODES", scene=None, *, pass_key=None, density_pass=None):
     scene = scene or bpy.context.scene
     runtime.memory_budget = getattr(scene.ninesync_fx, "mme_memory_budget", "BALANCED")
@@ -164,25 +184,34 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
     state.world = mme_world_row(mme_child_matrix(root, unit), unit)
     tr_names = mme_self_tr_globals(runtime.program, root, fx_vs_globals(runtime.program, [draw.fx_pass], ("vs", "ps")))
     probe_one = MmePassData(draw, used[:1], np.zeros(1, dtype=np.int64), mme_loop_values(draw, np.zeros(1, dtype=np.int64), density), runtime)
+    plan = getattr(runtime.program, "particle_buffer", None)
+    if plan:
+        mme_progress_within(0.02, "Precalculating particle buffer", force=True)
     probe_outputs, _ex = mme_run_vs(runtime, probe_one, state)
     probe_varyings = {k: len(v.c) for k, v in probe_outputs.items() if k != "POSITION0" and fx_is_numeric(v.t)}
     reduce_started = time.time()
-    mme_progress_within(0.05, "finding alpha gates")
+    mme_progress_within(0.05, "Preparing particle geometry" if plan else "finding alpha gates")
     stage = runtime.timing.setdefault(label, {"analysis": 0.0, "alpha": 0.0, "precull": 0.0, "strips": 0.0, "graph": 0.0})
     stage["analysis"] += reduce_started - analysis_started
     mark = time.time()
-    gates = mme_alpha_gates(runtime, draw, state, probe_varyings, tr_names, instances, getattr(scene.ninesync_fx, "mme_precull", True))
+    gates = () if plan else mme_alpha_gates(runtime, draw, state, probe_varyings, tr_names, instances, getattr(scene.ninesync_fx, "mme_precull", True))
     stage["alpha"] += time.time() - mark
     cache_path = None
     count_params = ()
-    if getattr(scene.ninesync_fx, "mme_precull", True):
+    if not plan and getattr(scene.ninesync_fx, "mme_precull", True):
         single = len(draw.loops) <= 1
         if single:
             vs_reads = fx_vs_globals(runtime.program, [draw.fx_pass])
             count_params = tuple(sorted(name for _var, _count, name in draw.loops if name and name not in vs_reads))
         cache_path = mme_precull_file(runtime, draw, used, gates, None if single else instances)
     mark = time.time()
-    keep, opened = mme_prune_mask(runtime, data, state, tr_names, gates, cache_path, per, instances, count_params)
+    if plan:
+        # Sorting can move a visible particle to any rank on a later frame.
+        # Only discard padding beyond the buffer, never a sampled time slice.
+        keep = np.rint(data.positions[:, 2]) < plan.count
+        opened = np.ones_like(keep)
+    else:
+        keep, opened = mme_prune_mask(runtime, data, state, tr_names, gates, cache_path, per, instances, count_params)
     stage["precull"] += time.time() - mark
     owner = "%s|%s" % (root.get("mmd_bridge_accessory"), label)
     keep_src = keep.reshape(instances, per).any(axis=0)
@@ -259,7 +288,7 @@ def mme_build_pass(runtime, draw, state, root, collection, unit, density, label,
                 affine, affine_reason = None, ("%s not an affine function of position, normal or UV per particle" % ", ".join(missing)) if missing else "the pixel shader was not converted"
         if draw.loops:
             log.info("effect pass %s: %s", label, ("copies move rigidly, %d reference vertices per particle (Transparency Order)" % len(affine.refs)) if affine else "shader runs on every vertex (%s)" % affine_reason)
-        mme_progress_within(0.9, "node tree")
+        mme_progress_within(0.9, "Building Geometry Nodes" if plan else "node tree", force=bool(plan))
         try:
             started = time.time()
             if empty_reason:

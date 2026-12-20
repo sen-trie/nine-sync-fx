@@ -15,6 +15,7 @@ from ..fx.geometry_inputs import (
 from ..fx.interp.executor import FxExec
 from ..fx.interp.numpy_backend import FxNumpyBackend
 from ..fx.semantics import FX_ACCESSORY_TR, fx_classify_global
+from ..fx.particle_buffer import ParticleEnv
 from ..fx.textures import FxNumpyEnv
 from ..fx.types import FxValue
 
@@ -107,17 +108,23 @@ def mme_loop_count(count, density):
 
 # Runs a pass's vertex shader on the numpy backend for all vertices at once. dtype lets analysis use float32
 # for speed.
-def mme_run_vs(runtime, data, state, dtype=np.float64):
+def mme_run_vs(runtime, data, state, dtype=np.float64, *, probe=None):
     program = runtime.program
     function, args = fx_entry(program, data.draw.fx_pass.vs)
     if function is None:
         raise FxUnsupported("pass %s has no vertex shader" % data.draw.fx_pass.name)
     runtime.material_state(state, data.draw.subset)
-    ex = FxExec(program, FxNumpyBackend(dtype), FxNumpyEnv(program, state, runtime.textures, data.memo, data.lanes, data.parent))
+    backend = probe[0] if probe else FxNumpyBackend(dtype)
+    plan = getattr(program, "particle_buffer", None)
+    if plan and data.draw.fx_pass is plan.reader:
+        env = ParticleEnv(program, state, runtime.textures, data.memo, data.lanes, data.parent, dtype=dtype)
+    else:
+        env = FxNumpyEnv(program, state, runtime.textures, data.memo, data.lanes, data.parent)
+    ex = FxExec(program, backend, env)
     positions, normals, uvs, loops = data.as_dtype(dtype)
     for var, values in loops.items():
         ex.overrides[var] = FxValue(("i", ()), [values])
-    provide = fx_vertex_inputs(positions, normals, uvs, data.src)
+    provide = probe[1] if probe else fx_vertex_inputs(positions, normals, uvs, data.src)
     with np.errstate(all="ignore"):
         outputs = fx_run_entry(ex, function, args, provide(ex))
     return outputs, ex

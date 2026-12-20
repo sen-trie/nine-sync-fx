@@ -1,5 +1,7 @@
-import os, sys, tempfile; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys, tempfile; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from harness_fx import FIX, Key, bpy, key_tr, mb, np, setup_scene
+from unittest.mock import patch
+from ninesync_fx.runtime import visibility
 from ninesync_fx.nodes.stage_frames import mme_group_stage_frames
 FX2 = (FIX + "/Synth/synth.fx"); X2 = (FIX + "/Synth/synth.x")
 scene, col, root, cam = setup_scene()
@@ -134,8 +136,14 @@ def check_vector_arithmetic():
 
 
 check_vector_arithmetic()
-split_root = build("synth_split", True)
+# Compare uneven visibility blocks against a fresh, single-block build below.
+budget = visibility.mme_budget(None)
+with patch.object(visibility, "mme_budget", return_value={**budget, "precull": 73}):
+    split_root = build("synth_split", True)
+precull = settings.mme_precull
+settings.mme_precull = False
 plain_root = build("synth_plain", False)
+settings.mme_precull = precull
 check(any(g.name.startswith("MME VS Particles") for g in bpy.data.node_groups), "the looped pass got a per-particle shader group")
 sample_calls = [
     node for tree in bpy.data.node_groups if tree.name.startswith("MME Pass ")
@@ -156,6 +164,41 @@ for data_type, socket_type in mb.MME_SAMPLE_SOCKET_TYPES.items():
         and sample.outputs["Value"].bl_idname == socket_type,
         "named sample reuses the exact configuration for " + data_type,
     )
+def check_particle_projection():
+    from ninesync_fx.fx.techniques import fx_plan_draws
+    from ninesync_fx.runtime.inputs.particle_projection import particle_projection
+    source = """
+    float4x4 camera : VIEWPROJECTION;
+    texture Rows : RENDERCOLORTARGET < int Width=8; int Height=1; string Format="A32B32G32R32F"; >;
+    float4 MatrixBufArray[8] : TEXTUREVALUE < string TextureName="Rows"; >;
+    static float4x4 lastMatrix=float4x4(MatrixBufArray[0],MatrixBufArray[1],MatrixBufArray[2],MatrixBufArray[3]);
+    float4 Save(float2 uv:TEXCOORD0):COLOR {
+        int i=(int)(uv.x*8+.2);
+        float4 value;
+        if (i<4) { value=camera[(int)i]; } else { value=0; }
+        return value;
+    }
+    technique T < string Script="RenderColorTarget=Rows;Pass=Write;"; > {
+        pass Write < string Script="Draw=Buffer;"; > { PixelShader=compile ps_3_0 Save(); }
+    }
+    """
+    def bind(text):
+        program = mb.fx_parse_source(text, "", [])
+        return program, particle_projection(program, fx_plan_draws(program, 1))
+
+    for semantic in ("VIEWPROJECTION", "WORLDVIEWPROJECTION"):
+        original, bound = bind(source.replace("VIEWPROJECTION", semantic))
+        check(original.globals["lastMatrix"].init[0] == "ctor"
+              and bound.globals["lastMatrix"].init == ("id", "camera"),
+              "particle projection leaves the shared parser cache intact for " + semantic)
+    for before, after in (("Width=8", "Width=4"), ("MatrixBufArray[2]", "MatrixBufArray[1]"),
+                          ("VIEWPROJECTION", "WORLD"), ("camera[(int)i]", "camera[0]"),
+                          ("RenderColorTarget=Rows", "RenderColorTarget=Other")):
+        original, bound = bind(source.replace(before, after))
+        check(original is bound, "reject unrelated texture readback " + after)
+
+
+check_particle_projection()
 loop_program = mb.fx_parse_source("""
     int index;
     float opacity : TIME;

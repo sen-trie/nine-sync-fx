@@ -44,6 +44,7 @@ from .geo_instanced import (
     mme_ordered_branch,
 )
 from .geo_split import mme_particle_split
+from .particle_buffer import particle_fields
 from .geo_stages import mme_stage
 from .geo_sprites import (
     mme_store_outputs,
@@ -119,6 +120,7 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
     top = None
     outer = None
     split = None
+    buffer_stage = None
     read_stage = None
     try:
         needs = {}
@@ -214,6 +216,15 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
             geometry = realize.outputs[0]
         else:
             provided = {key: S.provide(needs.get(key, ("none",))) for key in inner_inputs}
+        if buffer := getattr(program, "particle_buffer", None):
+            T.statement("Evaluate particle data and depth on a point grid")
+            buffer_stage = bpy.data.node_groups.new("MME Particle Buffer " + label, "GeometryNodeTree")
+            buffer_stage[MME_OWNER_PROP] = owner
+            writer_env = MmeGeoEnv(program, state, runtime.textures, controls, {})
+            fields = particle_fields(S, buffer_stage, writer_env, buffer)
+            for key in inner_inputs:
+                if key in needs and needs[key][0] == "buffer":
+                    provided[key] = fields[needs[key][1]]
         shared = {}
         if split is not None:
             T.statement("Values computed once per particle")
@@ -322,12 +333,13 @@ def mme_build_geo_tree(label, runtime, draw, state, root, unit, varyings, loop_a
         count = len(inner.nodes) + len(top.nodes) + len(outer.nodes)
         count += len(split.tree.nodes) if split is not None else 0
         count += len(read_stage.nodes) if read_stage is not None else 0
+        count += len(buffer_stage.nodes) if buffer_stage else 0
         mme_share_stage(runtime, inner)
         if split is not None:
             mme_share_stage(runtime, split.tree)
         return outer, drivers, defaults, count
     except Exception:
-        for group in (outer, top, read_stage, split.tree if split is not None else None):
+        for group in (outer, top, read_stage, buffer_stage, split.tree if split is not None else None):
             if group is not None:
                 bpy.data.node_groups.remove(group)
         bpy.data.node_groups.remove(inner)

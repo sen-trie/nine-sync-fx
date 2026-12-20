@@ -6,11 +6,12 @@ from ..common.scene_utils import accessory_key
 from ..fx.errors import FxUnsupported
 from ..fx.loader import fx_parse_file
 from ..fx.params import fx_unsourced_reads
+from ..fx.particle_buffer import bind_particle_buffer
 from ..fx.probe import probe_geometry
 from ..fx.techniques import fx_plan_draws
 from ..runtime.effect_files import mme_effect_lookup
 from ..runtime.live_fx.render_policy import require_live_effect
-from ..xfile.cache import parse_x_bytes
+from ..xfile.cache import X_EFFECT_MODES, parse_x_bytes
 from .entries import refresh_accessories
 from .files import find_accessory_file
 
@@ -24,15 +25,17 @@ def probe_effect(source, mesh):
     except FxUnsupported as error:
         names = dict.fromkeys(d.label for d in draws)
         return False, [str(error), *("Skipped " + name for name in names)]
-    if mesh.mode != "txt" or not any(len(m.faces) for m in mesh.meshes):
-        return False, ["No drawable text .x geometry"]
+    if mesh.mode not in X_EFFECT_MODES or not any(len(m.faces) for m in mesh.meshes):
+        return False, ["No drawable .x geometry"]
+    program = bind_particle_buffer(program, draws)
     blocked = {id(d): name for d, name, _ in fx_unsourced_reads(program, draws)}
     warnings = []
     ready = False
     tested = set()
     for draw in draws:
         if draw.kind == "buffer":
-            warnings.append(f"{draw.label} (full-screen)")
+            if not getattr(program, "particle_buffer", None):
+                warnings.append(f"{draw.label} (full-screen)")
         elif draw.target:
             continue  # Intermediate geometry can supply other passes.
         elif draw.fx_pass.vs is None:

@@ -533,6 +533,10 @@ class MmeGroupCalls:
         info = fx_function_info(ex.program, function)
         if not info["pure"] or (info["slots"] and not self.image_inputs):
             return None
+        # Inline helpers that sample point geometry through the vertex environment.
+        plan = getattr(ex.program, "particle_buffer", None)
+        if plan and (plan.data in info["slots"] or plan.order in info["slots"]):
+            return None
         params = function.params
         if len(args) != len(params):
             return None

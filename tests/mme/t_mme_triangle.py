@@ -3,14 +3,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from paths import FIXTURES
 from harness_fx import bpy, mb, np, setup_scene
 from mathutils import Vector
 
 
 scene, collection, _, camera = setup_scene()
-fixture = Path(__file__).parent / "fixtures" / "mme" / "triangle" / "triangle.x"
+fixture = FIXTURES / "mme" / "triangle" / "triangle.x"
 result = bpy.ops.import_scene.ninesync_fx_accessory(filepath=str(fixture), scale=1.0)
 assert result == {"FINISHED"}, result
 entry = scene.ninesync_fx.accessories[0]

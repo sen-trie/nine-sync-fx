@@ -5,6 +5,7 @@ from .errors import FxUnsupported
 from .geometry_inputs import fx_vertex_inputs
 from .interp.executor import FxExec
 from .interp.numpy_backend import FxNumpyBackend
+from .particle_buffer import ParticleEnv
 from .semantics import FxSceneState
 from .textures import FxNumpyEnv, FxTextureStore
 
@@ -12,7 +13,8 @@ from .textures import FxNumpyEnv, FxTextureStore
 def probe_geometry(program, draws):
     state = FxSceneState()
     state.params = {name: meta["default"] for name, meta in program.params.items()}
-    env = FxNumpyEnv(program, state, FxTextureStore(program, lambda path: None))
+    env_type = ParticleEnv if getattr(program, "particle_buffer", None) else FxNumpyEnv
+    env = env_type(program, state, FxTextureStore(program, lambda path: None))
     inputs = fx_vertex_inputs(np.array([[0., 0., 0.]]), np.array([[0., 0., 1.]]),
                               np.array([[0.5, 0.5]]), np.array([0]))
     tested = set()

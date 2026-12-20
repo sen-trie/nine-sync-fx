@@ -10,6 +10,7 @@ from ..common.state import _mme_runtimes
 from ..fx.errors import FxUnsupported
 from ..fx.loader import fx_parse_file
 from ..fx.params import fx_script_values
+from ..fx.particle_buffer import bind_particle_buffer
 from ..fx.techniques import fx_plan_draws
 from ..fx.textures import FxTextureStore
 from ..fx.types import FxValue
@@ -18,6 +19,7 @@ from ..xfile.textures import resolve_x_texture
 from .effect_files import mme_resolved_path
 from .cache.geometry_cache import mme_x_effect_geometry
 from .inputs.params import mme_built_values
+from .inputs.particle_projection import particle_projection
 
 
 # Everything needed to evaluate one effect: parsed program, merged mesh arrays, texture store, planned draws,
@@ -29,8 +31,8 @@ class MmeRuntime:
         self.x_folder = os.path.dirname(x_path)
         self.program = fx_parse_file(fx_path)
         mode, geometry = mme_x_effect_geometry(x_path)
-        if mode != "txt":
-            raise FxUnsupported("binary .x files cannot drive effects")
+        if geometry is None:
+            raise FxUnsupported(f"Unsupported .x format {mode!r} for effects")
         (
             self.positions,
             self.normals,
@@ -39,9 +41,11 @@ class MmeRuntime:
             self.face_subsets,
             self.materials,
         ) = geometry
-        self.textures = FxTextureStore(self.program, mme_load_pixels)
         self.values = dict(values or {})
         self.draws = fx_plan_draws(self.program, max(1, len(self.materials)), self.values)
+        self.program = particle_projection(self.program, self.draws)
+        self.program = bind_particle_buffer(self.program, self.draws)
+        self.textures = FxTextureStore(self.program, mme_load_pixels)
         self.passes = {}
         self.stage_bodies = {}
         self.timing = {}

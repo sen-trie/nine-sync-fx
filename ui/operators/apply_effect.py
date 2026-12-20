@@ -1,10 +1,12 @@
 ﻿"""Apply and manage effects on existing Blender meshes."""
 
 import json
+from functools import lru_cache
 from pathlib import Path
+from textwrap import wrap
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Vector
 
@@ -16,7 +18,7 @@ from ...runtime.live_fx.material_morphs import model_root
 from ...runtime.live_fx.targets import AUTO, ORIGINAL, _source_image, apply, material_batch, remove, retarget
 from ...runtime.live_fx.render_policy import require_live_effect
 from ...runtime.progress import mme_progress_begin, mme_progress_end, mme_progress_step, mme_progress_within
-from .model_effect_setup import EffectSetup, requires_sun
+from .model_effect_setup import EffectSetup, NineSyncFXMaterialChoice, TRANSIENT, requires_sun
 
 
 _TARGETS = (
@@ -105,8 +107,8 @@ class ModelEffectOptions(EffectSetup):
         (AUTO, "Automatic", "Use the standard accessory or material workflow")))
     slot: IntProperty(name="Material Slot", description="Zero-based slot index. -1 uses the active slot.", default=-1, min=-1)
     material_pass: EnumProperty(name="MMD Pass", items=(
-        ("auto", "Automatic", "For MMD models prefer a supported camera-mode pass with self-shadow enabled"),
-        ("object", "Model Edit / Shadows Off", "Use the standard object pass, including its authored deformation"),
+        ("auto", "Automatic", "Use the self-shadow pass when available."),
+        ("object", "Standard", "Always use the standard object pass."),
     ), default="auto")
     material_scope: EnumProperty(name="Apply To", items=(
         ("ALL", "All Materials", "Apply to every populated material slot on each target mesh"),
@@ -124,12 +126,6 @@ class ModelEffectOptions(EffectSetup):
 
     def selected_pass(self):
         return None if self.material_pass == "auto" else self.material_pass
-
-    def draw_effect_options(self, context):
-        layout = self.layout
-        if self.target in (AUTO, MATERIAL):
-            layout.prop(self, "material_scope", expand=True)
-            layout.prop(self, "material_pass")
 
     def apply_material_slots(self, context, plan, path, units, light, bindings=None, *, created_sun=None):
         from ..panels.fx_materials import configure_shared_passes
@@ -246,6 +242,17 @@ class NINESYNC_FX_OT_cancel_material_confirmation(bpy.types.Operator):
         return {"FINISHED"}
 
 
+@lru_cache(maxsize=32)
+def _mesh_items(snapshot):
+    # Keep dynamic enum strings alive for Blender.
+    return [(name, name, "", "MESH_DATA", i) for i, (name, _) in enumerate(json.loads(snapshot))]
+
+
+def _visible_choices(props):
+    mesh = props.editing_mesh
+    return [item for item in props.choices if item.mesh == mesh]
+
+
 class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, ImportHelper, _EffectMesh):
     bl_idname = "ninesync_fx.apply_effect"
     bl_label = "Apply Effect to Selected Meshes"
@@ -270,6 +277,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     confirmed_object: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slot: IntProperty(options={"HIDDEN", "SKIP_SAVE"}, default=-1)
     submit_material_dialog: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    reopen_material_dialog: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     needs_sun: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     camera_notice: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -279,6 +287,52 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     ), default="ACTIVE", options={"SKIP_SAVE"})
     picker_meshes: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slots: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    choices: CollectionProperty(type=NineSyncFXMaterialChoice, options=TRANSIENT)
+
+    def mesh_items(self, context):
+        return _mesh_items(self.picker_meshes) if self.picker_meshes else [("NONE", "No object", "", 0)]
+
+    editing_mesh: EnumProperty(name="Object", items=mesh_items, options=TRANSIENT)
+
+    def _all_selected(self):
+        slots = _visible_choices(self)
+        return bool(slots) and all(item.selected for item in slots)
+
+    def _select_all(self, value):
+        for item in _visible_choices(self):
+            item.selected = value
+
+    apply_all: BoolProperty(name="Apply to All", description="Toggle all materials on this object",
+                            get=_all_selected, set=_select_all, options=TRANSIENT)
+
+    def prepare_choices(self, context, plan):
+        self.picker_meshes = json.dumps(self.mesh_names(context))
+        self.editing_mesh = plan[0][0].name
+        self.choices.clear()
+        for obj, selected in plan:
+            for index, slot in enumerate(obj.material_slots):
+                if slot.material:
+                    item = self.choices.add()
+                    item.mesh, item.index = obj.name, index
+                    item.name = slot.material.get(ORIGINAL, slot.material).name
+                    item.selected = index in selected
+
+    def draw_choices(self):
+        from ..panels.fx_materials import draw_material_grid
+
+        box = self.layout.box()
+        header = box.split(factor=0.7)
+        if len(_mesh_items(self.picker_meshes)) > 1:
+            header.prop(self, "editing_mesh", text="")
+        else:
+            header.label(text=self.editing_mesh, icon="MESH_DATA", translate=False)
+        header.prop(self, "apply_all")
+        slots = _visible_choices(self)
+        if slots:
+            draw_material_grid(box, slots)
+        else:
+            box.label(text="No materials on this object")
 
     @staticmethod
     def mesh_selection(context):
@@ -333,14 +387,15 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             path = Path(self.filepath).name
             destination = self.confirmed_destination
             if destination == MATERIAL:
-                self.layout.label(text="Apply MME Effect")
+                title = self.layout.row()
+                title.emboss = "NONE"
+                title.label(text="Apply MME Effect")
                 self.layout.separator(type="LINE")
-                selection = "all material slots" if self.material_scope == "ALL" else "the active material slot"
-                self.layout.label(text=f"{path} will convert {selection} to MME FX.")
+                self.layout.label(text=path, icon="SHADERFX", translate=False)
             elif destination == DEFORM:
                 self.layout.label(text=f"{path} will add mesh deformation.")
             if destination == MATERIAL:
-                self.draw_meshes(context)
+                self.draw_choices()
                 self.layout.prop(self, "material_pass")
                 if self.toon_notice:
                     box = self.layout.box()
@@ -370,7 +425,6 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             self.draw_meshes(context)
             if self.target == AUTO:
                 self.layout.label(text="Deformation uses the active mesh only.")
-        self.draw_effect_options(context)
         self.layout.prop(self, "units")
 
     def draw_material_confirmation(self):
@@ -380,9 +434,16 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
         # Draw each action separately to control the order on Windows as well.
         buttons.template_popup_confirm(NINESYNC_FX_OT_cancel_material_confirmation.bl_idname,
                                        text="Cancel", cancel_text="", cancel_default=True)
-        confirm = buttons.template_popup_confirm(self.bl_idname, text="Apply Effect", cancel_text="")
+        count = sum(item.selected for item in self.choices)
+        action = buttons.row(align=True)
+        action.enabled = count > 0
+        confirm = action.template_popup_confirm(self.bl_idname, text=f"Apply Effect ({count})", cancel_text="")
         confirm.submit_material_dialog = True
         options = self.material_confirmation_options()
+        for choice in options.pop("choices"):
+            item = confirm.choices.add()
+            for key, value in choice.items():
+                setattr(item, key, value)
         bindings = options.pop("setup_bindings")
         for field, value in options.items():
             setattr(confirm, field, value)
@@ -395,15 +456,20 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             "filepath", "units", "light", "slot", "material_scope", "material_pass", "force_rebuild", "confirmed_destination",
             "confirmed_object", "confirmed_slot", "object_scope", "picker_meshes", "confirmed_slots",
             "confirmation_deadline", "create_material_sun",
-            "toon_image", "toon_file",
+            "toon_notice", "toon_image", "toon_file",
             "material_light_available", "needs_sun", "create_sun", "camera_notice",
         )}
+        options["choices"] = [dict(mesh=c.mesh, index=c.index, name=c.name, selected=c.selected)
+                              for c in self.choices]
         options["setup_bindings"] = [{"name": item.name, "object": item.object} for item in self.setup_bindings]
         return options
 
     def execute(self, context):
         if self.submit_material_dialog:
+            # Classify the click before the timer can outlive the double-click interval.
+            early_click = self.file_confirmation_pending()
             options = self.material_confirmation_options()
+            options["reopen_material_dialog"] = early_click
             window = context.window
 
             def apply_after_popup():
@@ -411,9 +477,16 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                     try:
                         bpy.ops.ninesync_fx.apply_effect("EXEC_DEFAULT", **options)
                     except RuntimeError as error:
-                        # Blender already records the operator's error as a report.
-                        if not str(error).startswith("Error: "):
-                            raise
+                        # A timer has no invoking UI to display the operator's reports.
+                        messages = str(error).strip().splitlines()
+
+                        def draw_error(menu, context):
+                            for message in messages:
+                                for line in wrap(message.removeprefix("Error: "), width=85):
+                                    menu.layout.label(text=line)
+
+                        bpy.context.window_manager.popup_menu(
+                            draw_error, title="Could not apply " + Path(options["filepath"]).name, icon="ERROR")
 
             # Compilation can redraw the window. Let Blender close the popup first.
             bpy.app.timers.register(apply_after_popup)
@@ -421,7 +494,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
         obj = context.object
         path = bpy.path.abspath(self.filepath)
         confirmed = bool(self.confirmed_destination)
-        if confirmed and self.file_confirmation_pending():
+        if confirmed and (self.reopen_material_dialog or self.file_confirmation_pending()):
+            self.reopen_material_dialog = False
             return self.invoke_file_confirmation(context, title="Apply MME Effect",
                                                  confirm_text="Apply Effect", width=480, from_browser=False,
                                                  custom_buttons=self.confirmed_destination == MATERIAL)
@@ -453,6 +527,19 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 plan = self.material_targets(context)
             if confirmed and self.confirmed_slots and self.slot_signature(plan) != self.confirmed_slots:
                 raise FxUnsupported("The target material slots changed. Apply the effect again.")
+            if confirmed and destination == MATERIAL and self.choices:
+                selected = {mesh.name: [] for mesh, _ in plan}
+                for item in self.choices:
+                    if item.selected:
+                        selected[item.mesh].append(item.index)
+                plan = [(mesh, selected[mesh.name]) for mesh, _ in plan if selected[mesh.name]]
+                if not plan:
+                    raise FxUnsupported("Select at least one material.")
+            if show_confirmation and destination == MATERIAL:
+                self.prepare_choices(context, plan)
+                # Snapshot all populated slots, including initially unchecked choices.
+                self.material_scope = "ALL"
+                plan = self.material_targets(context)
             material_light = (
                 destination == MATERIAL and not self.preview and not self.light
                 and (show_confirmation or self.create_material_sun) and any(

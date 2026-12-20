@@ -3,7 +3,7 @@ from pathlib import Path
 from time import monotonic
 
 import bpy
-from bpy.props import CollectionProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
 
 from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
@@ -74,7 +74,13 @@ class NineSyncFXSetupBinding(bpy.types.PropertyGroup):
     object: StringProperty()
 
 
-SETUP_CLASSES = (NineSyncFXSetupBinding,)
+class NineSyncFXMaterialChoice(bpy.types.PropertyGroup):
+    mesh: StringProperty()
+    index: IntProperty(min=0)
+    selected: BoolProperty()
+
+
+SETUP_CLASSES = (NineSyncFXSetupBinding, NineSyncFXMaterialChoice)
 TRANSIENT = {"HIDDEN", "SKIP_SAVE"}
 
 
@@ -87,22 +93,14 @@ class EffectSetup:
 
     def invoke_file_confirmation(self, context, *, title, confirm_text, width, from_browser=True,
                                  custom_buttons=False):
-        window = context.window
         if from_browser:
             delay = context.preferences.inputs.mouse_double_click_time / 1000.0
             self.confirmation_deadline = str(monotonic() + delay)
-        # Blender anchors property dialogs to the cursor. Position the dialog
-        # independently of the chosen file and leave the pointer above the buttons.
-        x, y = window.width // 2, window.height * 2 // 3
-        window.cursor_warp(x, y)
         if custom_buttons:
             return context.window_manager.invoke_popup(self, width=width)
-        result = context.window_manager.invoke_props_dialog(
+        return context.window_manager.invoke_props_dialog(
             self, title=title, confirm_text=confirm_text, width=width, cancel_default=True,
         )
-        safe_y = min(window.height - 1, y + round(42 * context.preferences.system.ui_scale))
-        window.cursor_warp(x, safe_y)
-        return result
 
     def prepare_effect_setup(self, context, path, excluded=()):
         self.setup_bindings.clear()
@@ -123,7 +121,7 @@ class EffectSetup:
     def draw_setup(self, layout, scene):
         if self.setup_bindings:
             box = layout.box()
-            box.label(text="Effect Controllers")
+            box.label(text="Effect Controllers (if required by the effect)")
             for binding in self.setup_bindings:
                 box.prop_search(binding, "object", scene, "objects", text=binding.name)
 

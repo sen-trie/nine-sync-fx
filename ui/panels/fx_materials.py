@@ -697,6 +697,13 @@ def _converted_slots(obj):
             yield index, material, core.get(SOURCE, "") if core else ""
 
 
+def draw_material_grid(layout, slots):
+    grid = layout.grid_flow(columns=3, row_major=True, even_columns=True, align=True)
+    for slot in slots:
+        icon = _material_icon(bpy.data.materials.get(slot.name))
+        grid.prop(slot, "selected", text=slot.name, translate=False, toggle=True, **icon)
+
+
 class NineSyncMMERemovalSlot(bpy.types.PropertyGroup):
     index: IntProperty(min=0)
     token: StringProperty()
@@ -748,11 +755,7 @@ class NINESYNC_FX_OT_remove_material_effect(bpy.types.Operator):
         layout = self.layout
         if self.source:
             layout.label(text=Path(self.source).name, icon="SHADERFX")
-        grid = layout.grid_flow(columns=3, row_major=True, even_columns=True, align=True)
-        for slot in self.slots:
-            row = grid.row(align=True)
-            row.prop(slot, "selected", text="")
-            row.label(text=slot.name, **_material_icon(bpy.data.materials.get(slot.name)))
+        draw_material_grid(layout, self.slots)
         layout.separator()
         layout.prop(self, "select_all")
 

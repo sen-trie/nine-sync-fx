@@ -68,6 +68,15 @@ def check_multi_mesh():
         raise AssertionError("Stale selection accepted")
     assert mesh.material_slots[1].material == original[1]
     sibling.select_set(True)
+    choices = [dict(mesh=obj.name, name=obj.material_slots[i].name, index=i, selected=(obj == sibling and i == 1))
+               for obj in (mesh, sibling) for i in (0, 1)]
+    dialog = dict(args, material_scope="ALL", confirmed_destination=MATERIAL, confirmed_object=mesh.name,
+                  confirmed_slots=op.slot_signature([(obj, [0, 1]) for obj in (mesh, sibling)]))
+    assert bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), choices=choices, **dialog) == {"FINISHED"}
+    assert mesh.material_slots[1].material == original[1]
+    assert sibling.material_slots[1].material != original[1]
+    assert sibling.material_slots[0].material == original[0]
+    remove_materials(sibling, [1])
     assert bpy.ops.ninesync_fx.apply_effect(filepath=str(TOON), **args) == {"FINISHED"}
     pair = (mesh, sibling)
     overrides = [obj.material_slots[1].material for obj in pair]

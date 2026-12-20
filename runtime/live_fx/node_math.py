@@ -1,6 +1,6 @@
 """Recognize typed operations that keep their evaluation order inside a helper."""
 
-from ...fx.interp.intrinsics import fx_dot_comps
+from ...fx.interp.intrinsics import fx_dot_comps, fx_gradient_noise
 from ...fx.types import FxValue
 from ...nodes.socket import MmeSock
 from .node_library import call, helper
@@ -160,36 +160,37 @@ def _hemisphere_lerp(B, args):
     return FxValue(FLOAT3, B.cache[key])
 
 
-def _project_rows(B, values, lanes=3):
-    position = B.split_vector(values["Source"])
-    rows = [B.split_vector(values[name])[:lanes] for name in ROW_NAMES]
-    return [fx_dot_comps(B, position, column) for column in zip(*rows)]
+def _project_rows(B, values):
+    # Preserve fx_dot_comps' (x * row_x + y * row_y) + z * row_z order
+    # independently in each lane, including the intermediate float32 rounding.
+    x, y, z = [B.vm("SCALE", name, values[name], scale=component)
+               for name, component in zip(ROW_NAMES, B.split_vector(values["Source"]))]
+    return B.vm("ADD", "Row sum", B.vm("ADD", "X + Y", x, y), z)
 
 
 def _translate_rows(B, values):
-    return [B.add(value, offset) for value, offset in
-            zip(_project_rows(B, values), B.split_vector(values["Translation"]))]
+    return B.vm("ADD", "Translate", _project_rows(B, values), values["Translation"])
 
 
 def point_row_group(backend_type, tree_type):
     def emit(B, values):
-        return [("Result", B.vector_of(_translate_rows(B, values)), VECTOR)]
+        return [("Result", _translate_rows(B, values), VECTOR)]
 
     label = f"FX point row transform ({backend_type.tree_tag})"
-    return helper(backend_type, tree_type, label, 1, POINT_FIELDS, emit)
+    return helper(backend_type, tree_type, label, 2, POINT_FIELDS, emit)
 
 
 def normal_row_group(backend_type, tree_type):
     def emit(B, values):
-        components = _project_rows(B, values)
-        direction = B.vector_of(components)
+        direction = _project_rows(B, values)
         normal = B.vm("NORMALIZE", "Normalize", direction)
         view = {"Source": normal, **{name: values["View " + name] for name in ROW_NAMES}}
-        return [("Normal", normal, VECTOR), *_sphere_uv(B, *_project_rows(B, view, lanes=2)),
-                ("Direction", direction, VECTOR), *_sphere_uv(B, *components[:2], prefix="Direction ")]
+        projected = _project_rows(B, view)
+        return [("Normal", normal, VECTOR), *_sphere_uv(B, *B.split_vector(projected)[:2]),
+                ("Direction", direction, VECTOR), *_sphere_uv(B, *B.split_vector(direction)[:2], prefix="Direction ")]
 
     return helper(backend_type, tree_type, f"FX normal row transform ({backend_type.tree_tag})",
-                  5, (*ROW_FIELDS, *(("View " + name, VECTOR) for name in ROW_NAMES)), emit, align_ports=True)
+                  6, (*ROW_FIELDS, *(("View " + name, VECTOR) for name in ROW_NAMES)), emit, align_ports=True)
 
 
 def _sphere_uv(B, x, y, *, prefix=""):
@@ -200,24 +201,56 @@ def _sphere_uv(B, x, y, *, prefix=""):
 
 def point_difference_group(backend_type):
     def emit(B, values):
-        target = B.split_vector(values["Target"])
-        result = [B.sub(t, p) for t, p in zip(target, _translate_rows(B, values))]
-        return [("Direction", B.vector_of(result), VECTOR)]
+        result = B.vm("SUBTRACT", "Direction", values["Target"], _translate_rows(B, values))
+        return [("Direction", result, VECTOR)]
 
-    return helper(backend_type, "GeometryNodeTree", "FX vector from transformed point", 1,
+    return helper(backend_type, "GeometryNodeTree", "FX vector from transformed point", 2,
                   (*POINT_FIELDS, ("Target", VECTOR)), emit)
 
 
-def surface_group(backend_type, encoded, decode_srgb):
+def _decode_rgb(B, rgb):
+    # Share both branches across RGB. Each channel still chooses its own
+    # branch, with equality at the sRGB breakpoint taking the linear path.
+    channels = [B.native_node("ShaderNodeClamp", "saturate", {"clamp_type": "MINMAX"},
+                              [("Value", value), ("Min", 0.0), ("Max", 1.0)], "Result")
+                for value in rgb]
+    color = B.vector_of(channels)
+    offset = B.vm("ADD", "sRGB offset", color, (0.055,) * 3)
+    base = B.vm("DIVIDE", "sRGB scale", offset, (1.055,) * 3)
+    high = B.vm("POWER", "sRGB power", base, (2.4,) * 3)
+    low = B.vm("DIVIDE", "sRGB linear", color, (12.92,) * 3)
+    return [B.select(B.cmp(">", channel, 0.04045), nonlinear, linear)
+            for channel, nonlinear, linear in zip(channels, B.split_vector(high), B.split_vector(low))]
+
+
+def decode_sampler_rgb(B, rgba):
+    def emit(backend, inputs):
+        rgb = _decode_rgb(backend, [inputs[lane] for lane in "RGB"])
+        return [(lane, value, "NodeSocketFloat") for lane, value in zip("RGB", rgb)]
+
+    label = "Decode sRGB sample"
+    fields = [(lane, "NodeSocketFloat") for lane in "RGB"]
+    group = helper(type(B), B.tree.bl_idname, label, 1, fields, emit)
+    outputs = call(B, group, label, dict(zip("RGB", rgba)))
+    return [MmeSock(outputs[lane]) for lane in "RGB"] + [rgba[3]]
+
+
+def surface_group(backend_type, encoded, *, additive=False):
     def emit(B, values):
         rgb = [values[lane] for lane in "RGB"]
         if encoded:
-            rgb = [decode_srgb(B, B.min(B.max(value, 0.0), 1.0)) for value in rgb]
+            rgb = _decode_rgb(B, rgb)
         combine = B.new("ShaderNodeCombineColor")
         for socket, value in zip(combine.inputs, rgb):
             B.feed(socket, value)
         emission = B.new("ShaderNodeEmission")
         B.links.new(combine.outputs[0], emission.inputs["Color"])
+        if additive:
+            B.feed(emission.inputs["Strength"], values["Alpha"])
+            add = B.new("ShaderNodeAddShader")
+            B.links.new(B.new("ShaderNodeBsdfTransparent").outputs[0], add.inputs[0])
+            B.links.new(emission.outputs[0], add.inputs[1])
+            return [("Surface", MmeSock(add.outputs[0]), "NodeSocketShader")]
         mix = B.new("ShaderNodeMixShader")
         B.feed(mix.inputs[0], values["Alpha"])
         B.links.new(B.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[1])
@@ -225,7 +258,9 @@ def surface_group(backend_type, encoded, decode_srgb):
         return [("Surface", MmeSock(mix.outputs[0]), "NodeSocketShader")]
 
     label = "Encoded FX surface" if encoded else "Linear FX surface"
-    return helper(backend_type, "ShaderNodeTree", label, 1, SURFACE_FIELDS, emit)
+    if additive:
+        label += " (additive)"
+    return helper(backend_type, "ShaderNodeTree", label, 2 if encoded else 1, SURFACE_FIELDS, emit)
 
 
 def _vector_source(value, operation):
@@ -276,6 +311,30 @@ def _planar_mul(B, args):
             result[u], result[v] = B.cache[key]
             return FxValue(FLOAT4, result)
     return None
+
+
+def _column_mul(B, args):
+    """Project a vector onto a varying basis, keeping individual components available for UVs."""
+    if len(args) != 2 or args[0].t != ("f", (3, 3)) or args[1].t != FLOAT3:
+        return None
+    matrix, source = args
+    operands = (*matrix.c, *source.c)
+    if any(B.known(value) is not None for value in operands):
+        return None
+
+    def emit(backend, values):
+        return [(axis, backend.vm("DOT_PRODUCT", row, values[row], values["Source"], output="Value"), FLOAT)
+                for axis, row in zip("XYZ", ROW_NAMES)]
+
+    key = ("FX column transform", *(B.key(value) for value in operands))
+    if key not in B.cache:
+        label = "Project onto basis"
+        group = helper(type(B), B.tree.bl_idname, label, 1, ROW_FIELDS, emit)
+        values = {name: B.vector_of(matrix.c[i:i+3]) for name, i in zip(ROW_NAMES, (0, 3, 6))}
+        values["Source"] = B.vector_of(source.c)
+        outputs = call(B, group, label, values)
+        B.cache[key] = [MmeSock(outputs[axis]) for axis in "XYZ"]
+    return FxValue(FLOAT3, B.cache[key])
 
 
 def _row_mul(B, args):
@@ -403,12 +462,29 @@ def resolved_spatial_math(B, op, args):
 
 
 def resolved_intrinsic(B, name, args):
+    if name == "noise" and len(args) == 1 and args[0].t == ("f", (2,)):
+        if all(B.known(c) is not None for c in args[0].c):
+            return None
+
+        def emit(backend, values):
+            return [("Value", fx_gradient_noise(backend, values["X"], values["Y"]), FLOAT)]
+
+        label = "2D gradient noise"
+        group = helper(type(B), B.tree.bl_idname, label, 1, [("X", FLOAT), ("Y", FLOAT)], emit)
+        out = call(B, group, label, dict(zip("XY", args[0].c)))
+        return FxValue(("f", ()), [MmeSock(out["Value"])])
     if name == "normalize":
         return _normalized_rows(B, args)
     if name == "dot" and B.tree_tag == "SH":
         return _specular_dot(B, args)
     if name == "mul":
-        return _row_mul(B, args) or (_planar_mul(B, args) if B.tree_tag == "GN" else None)
+        return _row_mul(B, args) or (_planar_mul(B, args) if B.tree_tag == "GN" else _column_mul(B, args))
     if name == "lerp" and B.tree_tag == "SH":
+        # A constant endpoint selects one entire input. Keep dynamic
+        # factors live, including exposed parameters currently set to 0 or 1.
+        if len(args) == 3 and args[0].t == args[1].t and args[0].t[0] == "f" and args[2].t == ("f", ()):
+            factor = B.known(args[2].c[0])
+            if factor in (0., 1.):
+                return args[int(factor)]
         return _hemisphere_lerp(B, args)
     return None

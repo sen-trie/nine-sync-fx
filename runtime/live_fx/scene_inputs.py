@@ -45,11 +45,28 @@ def world_matrix(env, obj):
     return parts
 
 
-def world_position(env, obj):
-    if obj is None:
+def camera_position(env):
+    if env.scene.camera is None:
         raise SceneCameraRequired("POSITION")
-    return [env.driven(f"{obj.name} position {axis}", DriverSource(obj, axis=axis, scale=1/env.units))
-            for axis in "XZY"]
+    # A PMM sync can replace the active camera. Resolve the evaluated world
+    # transform through the scene so a parented camera rig stays live too.
+    return [env.driven(f"Camera position {axis}",
+                       DriverSource(env.scene, "camera.matrix_world[3]", index=index, scale=1/env.units))
+            for axis, index in zip("XZY", SWAP)]
+
+
+def camera_direction(env):
+    """Normalized world forward vector in MMD axis order."""
+    if env.scene.camera is None:
+        raise SceneCameraRequired("DIRECTION")
+    raw = [env.driven(f"Camera direction {axis}",
+                      DriverSource(env.scene, "camera.matrix_world[2]", index=index, scale=-1.0))
+           for axis, index in zip("XZY", SWAP)]
+    B = env.backend
+    normal = B.new("ShaderNodeVectorMath")
+    normal.operation = "NORMALIZE"
+    B.links.new(B.vector_of(raw, force=True).socket, normal.inputs[0])
+    return list(B.split_vector(MmeSock(normal.outputs["Vector"])))
 
 
 def view_matrix(env):
@@ -57,13 +74,13 @@ def view_matrix(env):
     if camera is None:
         raise SceneCameraRequired("VIEW")
     B = env.backend
-    position = world_position(env, camera)
+    position = camera_position(env)
     rows = []
     basis = []
     for row in range(3):
         basis.append([
             B.mul(env.driven(f"Camera view {row},{col}",
-                            DriverSource(camera, f"matrix_world[{col}]", index=SWAP[row])),
+                            DriverSource(env.scene, f"camera.matrix_world[{col}]", index=SWAP[row])),
                   -1.0 if col == 2 else 1.0)
             for col in range(3)])
         rows.extend(basis[-1] + [0.0])
@@ -75,17 +92,42 @@ def view_matrix(env):
     return rows + [1.0]
 
 
-def camera_projection(env):
+def model_view(env, light=False):
+    """Compose row-vector MME matrices using Blender's column-vector nodes."""
+    from ...nodes.geo_scene import MmeGeoSceneCore
+    B = env.backend
+    builder = MmeGeoSceneCore(B.tree, None, env.units, env.scene, None, {}, env.program)
+    builder.B = B
+    if light:
+        parts = [env.material_light_value(f"Light view {axis}", "direction", i)
+                 if env.light_material is not None else
+                 env.driven(f"Light view {axis}", light_direction_source(env.light, i))
+                 for axis, i in zip("XYZ", SWAP)]
+        direction = B.vector_of(parts, force=True).socket
+        matrix = builder.light_impl(direction)["view"]
+    else:
+        matrix = builder.mat_mul(B.matrix_of(view_matrix(env)).socket,
+                                 B.matrix_of(world_matrix(env, env.obj)).socket)
+    split = B.new("FunctionNodeSeparateMatrix")
+    B.links.new(matrix, split.inputs[0])
+    # Both model and view are affine. Preserve their homogeneous column
+    # through the native matrix multiply so position recovery can prove W.
+    return [float(i == 15) if i % 4 == 3 else MmeSock(socket)
+            for i, socket in enumerate(split.outputs[:16])]
+
+
+def camera_projection(env, *, semantic="WORLDVIEWPROJECTION"):
     """Reuse the generic accessory path's live MMD camera projection backend."""
     from ...nodes.geo_scene import MmeGeoSceneCore
     if env.scene.camera is None:
         raise SceneCameraRequired("WORLDVIEWPROJECTION")
     if env.scene.camera.data.type not in ("PERSP", "ORTHO"):
         raise FxUnsupported("Camera projection requires a perspective or orthographic camera.")
-    cached = getattr(env, "camera_wvp", None)
+    cache_key = {"WORLDVIEWPROJECTION": "camera_wvp", "VIEWPROJECTION": "camera_vp", "PROJECTION": "camera_p"}[semantic]
+    cached = getattr(env, cache_key, None)
     if cached is not None:
         return cached
-    if env.vertex_fields and getattr(env, "defer_projection", False):
+    if semantic == "WORLDVIEWPROJECTION" and env.vertex_fields and getattr(env, "defer_projection", False):
         # Position recovery typically strips the whole camera transform.
         # Keep distinct symbolic lanes until we know which outputs survive.
         env.projection_node = env.backend.new("FunctionNodeSeparateMatrix")
@@ -105,8 +147,15 @@ def camera_projection(env):
         components[index] = B.select(camera["ortho"], 0.0, B.neg(MmeSock(native.outputs[index])))
     for index in (12, 13):
         components[index] = B.select(camera["ortho"], MmeSock(native.outputs[index]), 0.0)
-    matrix = builder.mat_mul(B.matrix_of(components).socket, camera["view"], B.matrix_of(world_matrix(env, env.obj)).socket)
+    if semantic == "PROJECTION":
+        env.camera_p = components
+        return components
+    matrices = [B.matrix_of(components).socket, camera["view"]]
+    if semantic == "WORLDVIEWPROJECTION":
+        matrices.append(B.matrix_of(world_matrix(env, env.obj)).socket)
+    matrix = builder.mat_mul(*matrices)
     split = env.backend.new("FunctionNodeSeparateMatrix")
     env.backend.links.new(matrix, split.inputs[0])
-    env.camera_wvp = [MmeSock(socket) for socket in split.outputs[:16]]
-    return env.camera_wvp
+    values = [MmeSock(socket) for socket in split.outputs[:16]]
+    setattr(env, cache_key, values)
+    return values

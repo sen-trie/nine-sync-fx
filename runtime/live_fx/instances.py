@@ -54,6 +54,9 @@ def loop_fields(env):
             counts.append(_uniform_count(env, execution, parameter))
     finally:
         env._building_instance_counts = False
+    if env.analysis.hair_shells:
+        counts[0] = B.add(1., B.mul(3., counts[0]))
+        env.warnings.add("Hair layers use Blender transparency ordering. The initial loop index is zero.")
     for (variable, _count, _parameter), count in reversed(list(zip(env.analysis.loops, counts))):
         if variable:
             # Guard zero-count arithmetic; a zero loop still emits no geometry.
@@ -137,6 +140,28 @@ def _dependent_points(env, name):
         env._building_instance_counts = False
 
 
+def instance_selection(env, mask):
+    """Accept only uniform math and the loop attributes present on instance points."""
+    _, _, name = loop_fields(env)
+    pending = [mask.socket.node]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node.name in seen:
+            continue
+        seen.add(node.name)
+        if node.bl_idname == "GeometryNodeInputNamedAttribute":
+            key = node.inputs["Name"].default_value
+            if key == name or key.startswith(name + "_"):
+                continue
+        if node.bl_idname not in {"NodeGroupInput", "ShaderNodeMath", "FunctionNodeIntegerMath",
+                                  "FunctionNodeCompare", "FunctionNodeBooleanMath", "GeometryNodeSwitch",
+                                  "ShaderNodeValue", "FunctionNodeInputInt", "NodeReroute"}:
+            raise FxUnsupported("Clone visibility requires a uniform or loop-index condition.")
+        pending.extend(link.from_node for socket in node.inputs for link in socket.links)
+    return mask
+
+
 def duplicate(env, geometry):
     B = env.backend
     _variables, count, name = loop_fields(env)
@@ -149,6 +174,8 @@ def duplicate(env, geometry):
         index = B.new("GeometryNodeInputIndex")
         points_output = _store_index(B, points.outputs[0], name, index.outputs[0])
     instance = B.new("GeometryNodeInstanceOnPoints")
+    if hasattr(env, "instance_selection"):
+        B.feed(instance.inputs["Selection"], env.instance_selection)
     B.links.new(points_output, instance.inputs["Points"])
     B.links.new(geometry.socket, instance.inputs["Instance"])
     realize = B.new("GeometryNodeRealizeInstances")

@@ -1,6 +1,7 @@
 """Resolve MME control annotations and build native Blender driver variables."""
 
 import json
+from array import array
 from dataclasses import dataclass
 
 from ...fx.errors import FxUnsupported
@@ -245,6 +246,10 @@ def _variable(driver, name, source):
                           "AreaLight": "LIGHT", "SpotLight": "LIGHT", "Armature": "ARMATURE"}[source.id.bl_rna.identifier]
         target.id = source.id
         target.data_path = source.path if source.index is None else f"{source.path}[{source.index}]"
+        if target.id_type == "SCENE" and source.path.startswith("camera."):
+            # A scene can temporarily have no camera during a delete or PMM
+            # sync. Keep the variable evaluable until the replacement exists.
+            target.use_fallback_value = True
 
 
 def wire_expression(driver, source):
@@ -376,7 +381,34 @@ def _valid_variable(target, scene=None):
     return True
 
 
-def revive_invalid_controls(scene=None):
+_control_index = None
+
+
+def store_controls(tree, controls):
+    global _control_index
+    tree[CONTROL_DATA] = json.dumps(controls)
+    # A compiler can finish binding a tree already seen by a frame callback.
+    _control_index = None
+
+
+def _control_groups(groups, *, frame):
+    global _control_index
+    if not frame:
+        # File loads and edit callbacks also catch manual metadata changes.
+        _control_index = None
+        return groups
+    # Fetch IDs in bulk. Replacing a group can leave the count unchanged,
+    # and Blender can invalidate Python RNA references across undo or load.
+    ids = array("i", [0]) * len(groups)
+    if ids:
+        groups.foreach_get("session_uid", ids)
+    if _control_index is None or _control_index[0] != ids:
+        indices = tuple(i for i, tree in enumerate(groups) if tree.get(CONTROL_DATA, "[]") != "[]")
+        _control_index = ids, indices
+    return (groups[i] for i in _control_index[1])
+
+
+def revive_invalid_controls(scene=None, *, frame=False):
     """Recover owned native drivers after Blender fixes renamed RNA paths.
 
     Blender can leave a driver invalid after auto-renaming a bone path. Only
@@ -385,7 +417,7 @@ def revive_invalid_controls(scene=None):
     """
     import bpy
     revived = 0
-    for tree in bpy.data.node_groups:
+    for tree in _control_groups(bpy.data.node_groups, frame=frame):
         animation = tree.animation_data
         if not animation or tree.get(CONTROL_DATA, "[]") == "[]":
             continue

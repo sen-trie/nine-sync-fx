@@ -1,27 +1,35 @@
 """Explicit filtering of packed RGBA8 render-target levels in material nodes."""
 
+from contextvars import ContextVar
+from os.path import basename
+
 import bpy
+import numpy as np
 
 from ...nodes.socket import MmeSock
-from .images import buffer_mip_atlas
+from .images import BUFFER_ATLAS, _pixels, buffer_mip_atlas
 from .node_library import (BINDING, BINDING_CONFIG, BINDING_IMAGE, BINDING_SEAL, binding_seal,
                            call, discard_groups, helper, inputs, owned_children)
 
 VECTOR = "NodeSocketVector"
 COLOR = "NodeSocketColor"
 FLOAT = "NodeSocketFloat"
+sampler_templates = ContextVar("mme_sampler_templates", default=None)
 TAPS = ("Top left", "Top right", "Bottom left", "Bottom right")
 ADDRESS_INPUTS = tuple((name, VECTOR) for name in ("UV", "Mip size", "Mip origin", "Atlas scale"))
 FILTER_INPUTS = tuple(field for tap in TAPS for field in ((tap, COLOR), (tap + " alpha", FLOAT)))
 FILTER_INPUTS += (("Horizontal weight", FLOAT), ("Vertical weight", FLOAT))
 
 
-def _texture_footprint(B, u, v, texture_size, viewport):
+def _texture_footprint(B, u, v, texture_size, viewport, *, screen=None):
     """Recover UV changes from height gradients in the screen basis."""
     geometry = B.new("ShaderNodeNewGeometry")
     normal = MmeSock(geometry.outputs["True Normal"])
-    window = B.new("ShaderNodeTexCoord")
-    screen_x, screen_y, _ = B.split_vector(MmeSock(window.outputs["Window"]))
+    if screen is None:
+        window = B.new("ShaderNodeTexCoord")
+        screen_x, screen_y, _ = B.split_vector(MmeSock(window.outputs["Window"]))
+    else:
+        screen_x, screen_y = screen
 
     def vector(operation, a, b):
         node = B.new("ShaderNodeVectorMath")
@@ -46,13 +54,29 @@ def _texture_footprint(B, u, v, texture_size, viewport):
         perturbed = MmeSock(bump.outputs["Normal"])
         return vector("SUBTRACT", normal, vector("SCALE", perturbed, B.div(1.0, dot(normal, perturbed))))
 
-    gu, gv, gx, gy = map(gradient, (u, v, screen_x, screen_y))
+    gu, gx, gy = map(gradient, (u, screen_x, screen_y))
+    gv = gu if v is u else gradient(v)
     det = oriented_area(gx, gy)
     width, height = viewport
     tw, th = texture_size
     dx = [B.mul(size / width, B.div(oriented_area(grad, gy), det)) for grad, size in ((gu, tw), (gv, th))]
     dy = [B.mul(size / height, B.div(oriented_area(gx, grad), det)) for grad, size in ((gu, tw), (gv, th))]
     return dx, dy, B.cmp(">", B.unary("abs", det), 1e-12)
+
+
+def surface_gradient(B, value, screen):
+    """Change per unit window coordinate, with D3D's downward screen Y."""
+    def emit(backend, ports):
+        field = ports["Field"]
+        dx, dy, valid = _texture_footprint(backend, field, field, (1, 1), (1, 1),
+                                           screen=(ports["Screen X"], ports["Screen Y"]))
+        return [("X", backend.select(valid, dx[0], 0.0), FLOAT),
+                ("Y", backend.select(valid, backend.sub(0.0, dy[0]), 0.0), FLOAT)]
+
+    values = {"Field": value, "Screen X": screen[0], "Screen Y": screen[1]}
+    group = helper(type(B), "ShaderNodeTree", "Surface gradient", 2, tuple((k, FLOAT) for k in values), emit)
+    outputs = call(B, group, "Surface gradient", values)
+    return MmeSock(outputs["X"]), MmeSock(outputs["Y"])
 
 
 def _atlas_row_offset(B, rows, level):
@@ -125,7 +149,7 @@ def _atlas_coordinates(B, mip, uv, scale, extension):
     return [first, B.vector_of((right, top, z)), B.vector_of((left, bottom, z)), last], fx, fy
 
 
-def _sampler_helpers(backend_type, extension):
+def _sampler_helpers(backend_type, extension, opaque=False):
     def emit_address(B, values):
         coords, x, y = _atlas_coordinates(B, (values["Mip size"], values["Mip origin"]),
                                           values["UV"], values["Atlas scale"], extension)
@@ -133,16 +157,19 @@ def _sampler_helpers(backend_type, extension):
                 ("Horizontal weight", x, FLOAT), ("Vertical weight", y, FLOAT)]
 
     address = helper(backend_type, "ShaderNodeTree", "Mip atlas address " + extension, 2, ADDRESS_INPUTS, emit_address)
-    return address, _filter_group(backend_type)
+    return address, _filter_group(backend_type, opaque)
 
 
-def _filter_group(backend_type):
+def _filter_group(backend_type, opaque=False):
     def emit_filter(B, values):
-        samples = [(values[tap], values[tap + " alpha"]) for tap in TAPS]
+        samples = [(values[tap], 1.0 if opaque else values[tap + " alpha"]) for tap in TAPS]
         color, alpha = bilinear(B, (samples[:2], samples[2:]), values["Horizontal weight"],
                                 values["Vertical weight"])
-        return [("Color", color, COLOR), ("Alpha", alpha, FLOAT)]
+        return [("Color", color, COLOR)] if opaque else [("Color", color, COLOR), ("Alpha", alpha, FLOAT)]
 
+    if opaque:
+        fields = tuple(field for field in FILTER_INPUTS if not field[0].endswith(" alpha"))
+        return helper(backend_type, "ShaderNodeTree", "Bilinear RGB", 1, fields, emit_filter)
     return helper(backend_type, "ShaderNodeTree", "Bilinear RGBA", 1, FILTER_INPUTS, emit_filter)
 
 
@@ -163,14 +190,17 @@ def _atlas_bilinear(B, atlas, mip, uv, extension, helpers):
 
 def _filter_taps(B, image, extension, coordinates, filter_rgba, label):
     values = {name: MmeSock(coordinates[name]) for name in ("Horizontal weight", "Vertical weight")}
+    opaque = "Alpha" not in filter_rgba.interface.items_tree
     for tap in TAPS:
         color, alpha = B.image_sample_vector(image, "Closest", extension, MmeSock(coordinates[tap]))
         node = color.socket.node
         node.label = f"{tap} {label} read"
         node.hide = True
-        values[tap], values[tap + " alpha"] = color, alpha
+        values[tap] = color
+        if not opaque:
+            values[tap + " alpha"] = alpha
     filtered = call(B, filter_rgba, f"Filter {label} texels", values)
-    return MmeSock(filtered["Color"]), MmeSock(filtered["Alpha"])
+    return MmeSock(filtered["Color"]), 1.0 if opaque else MmeSock(filtered["Alpha"])
 
 
 def mix_sample(B, a, b, weight):
@@ -178,6 +208,8 @@ def mix_sample(B, a, b, weight):
         "ShaderNodeMix", "Filter Color", {"data_type": "RGBA", "blend_type": "MIX", "clamp_factor": False},
         [("Factor_Float", weight), ("A_Color", a[0]), ("B_Color", b[0])], "Result_Color",
     )
+    if B.known(a[1]) == B.known(b[1]) == 1.0:
+        return color, 1.0
     alpha = B.native_node(
         "ShaderNodeMix", "Filter Alpha", {"data_type": "FLOAT", "clamp_factor": False},
         [("Factor_Float", weight), ("A_Float", a[1]), ("B_Float", b[1])], "Result_Float",
@@ -296,24 +328,59 @@ def _sample_buffer_mips(B, image, viewport, u, v, extension, max_anisotropy, hel
         explicit = (B.vm("SCALE", "Average color", color, scale=.25), B.mul(.25, alpha))
     engine_u, engine_v = engine_uv or (u, v)
     engine = B.image_sample_vector(image, "Linear", extension, B.vector_of((engine_u, B.sub(1.0, engine_v), 0.0)))
+    # The packed snapshot and its mip chain share the same opaque alpha.
+    # Keep derivative and anisotropy work out of alpha-only shader passes.
+    if helpers and "Alpha" not in helpers[1].interface.items_tree:
+        engine = engine[0], 1.0
     return mix_sample(B, engine, explicit, valid)
 
 
-def sample_buffer_mips(B, image, viewport, u, v, extension, max_anisotropy):
-    key = ("buffer-mips", image, tuple(viewport), extension, max_anisotropy)
-    binding = B.cache.get(key)
-    config = repr((4, tuple(viewport), extension, max_anisotropy))
+def _copy_sampler(template, image):
+    # The generated atlas dimensions and ramp depend only on the target size.
+    # Copy the graph, never the old source or its mip chain.
+    atlas, _ = buffer_mip_atlas(image)
+    binding = template.copy()
+    try:
+        binding.name = "MME Buffered Sampler | " + image.name
+        binding[BINDING] = binding.name
+        binding[BINDING_IMAGE] = image
+        for node in binding.nodes:
+            if node.type == "TEX_IMAGE":
+                if node.image.get(BUFFER_ATLAS):
+                    node.image = atlas
+                else:
+                    node.image = image
+                    node.label = basename(image.filepath or image.name)
+        binding[BINDING_SEAL] = binding_seal(binding)
+        return binding
+    except Exception:
+        bpy.data.node_groups.remove(binding)
+        raise
+
+
+def buffer_binding(backend_type, image, viewport, extension, max_anisotropy):
+    config = repr((6, tuple(viewport), extension, max_anisotropy))
+    binding = next((group for group in bpy.data.node_groups if group.get(BINDING) == group.name
+                    and group.get(BINDING_IMAGE) == image and group.get(BINDING_CONFIG) == config
+                    and group.get(BINDING_SEAL) and group[BINDING_SEAL] == binding_seal(group)), None)
     if binding is None:
-        binding = next((group for group in bpy.data.node_groups if group.get(BINDING) == group.name
-                        and group.get(BINDING_IMAGE) == image and group.get(BINDING_CONFIG) == config
-                        and group.get(BINDING_SEAL) and group[BINDING_SEAL] == binding_seal(group)), None)
-    if binding is None:
+        # Only packed, fully opaque targets with no border can omit alpha.
+        opaque = (extension in {"REPEAT", "MIRROR", "EXTEND"} and
+                  bool(np.all(np.asarray(_pixels(image))[3::4] == 1.0)))
+        templates = sampler_templates.get()
+        layout = backend_type, config, tuple(image.size), opaque
+        if templates is not None and layout in templates:
+            name, seal = templates[layout]
+            template = bpy.data.node_groups.get(name)
+            if (template and template.get(BINDING) == name and template.get(BINDING_CONFIG) == config
+                    and template.get(BINDING_SEAL) == seal and binding_seal(template) == seal):
+                return _copy_sampler(template, image)
         binding = bpy.data.node_groups.new("MME Buffered Sampler | " + image.name, "ShaderNodeTree")
         binding[BINDING] = binding.name
-        sub = type(B)(binding)
+        sub = backend_type(binding)
         sub.compact_layout = True
         try:
-            helpers = _sampler_helpers(type(B), extension)
+            helpers = _sampler_helpers(backend_type, extension, opaque)
             uv = inputs(sub, (("U", FLOAT), ("V", FLOAT)))
             portal = sub.new("NodeGroupInput")
             portal.label = "Fallback UV"
@@ -325,11 +392,22 @@ def sample_buffer_mips(B, image, viewport, u, v, extension, max_anisotropy):
                 binding[BINDING_IMAGE] = image
                 binding[BINDING_CONFIG] = config
                 binding[BINDING_SEAL] = seal
+                if templates is not None:
+                    templates[layout] = binding.name, seal
         except Exception:
             children = owned_children(binding)
             bpy.data.node_groups.remove(binding)
             discard_groups(children)
             raise
-    B.cache[key] = binding
+    return binding
+
+
+def sample_buffer_mips(B, image, viewport, u, v, extension, max_anisotropy):
+    key = ("buffer-mips", image, tuple(viewport), extension, max_anisotropy)
+    if key not in B.cache:
+        B.cache[key] = buffer_binding(type(B), image, viewport, extension, max_anisotropy)
+    binding = B.cache[key]
     outputs = call(B, binding, "Sample buffered texture", {"U": u, "V": v})
+    outputs["Color"].node["ninesync_fx_address"] = extension
+    outputs["Color"].node["ninesync_fx_anisotropy"] = max_anisotropy
     return unpack_sample(B, (MmeSock(outputs["Color"]), MmeSock(outputs["Alpha"])))

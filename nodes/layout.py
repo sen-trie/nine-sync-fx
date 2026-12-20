@@ -190,7 +190,8 @@ def _refine_columns(positions, columns, heights, wire_score):
     for _ in range(2):
         for column in columns:
             order = sorted(column, key=lambda i: positions[i][1])
-            for a, b in zip(order, order[1:]):
+            for index in range(len(order) - 1):
+                a, b = order[index:index + 2]
                 x, top = positions[a]
                 _, bottom = positions[b]
                 if top > bottom:
@@ -201,10 +202,12 @@ def _refine_columns(positions, columns, heights, wire_score):
                 quality = score(candidate)
                 if quality < best:
                     positions, best = candidate, quality
+                    # The next swap must still be between adjacent nodes.
+                    order[index], order[index + 1] = b, a
     return positions
 
 
-def _align_column_ports(positions, columns, heights, wire_score, neighbors):
+def _align_column_ports(positions, columns, heights, wire_score, neighbors, minimum=None):
     def score(candidate):
         backwards, obstructions, crossings, length = wire_score(candidate)
         return backwards, crossings + obstructions, crossings, length
@@ -218,6 +221,8 @@ def _align_column_ports(positions, columns, heights, wire_score, neighbors):
                 previous = order[index - 1] if index else None
                 following = order[index + 1] if index + 1 < len(order) else None
                 lo = positions[previous][1] + heights[previous] + 34 if previous is not None else y - 320
+                if minimum is not None:
+                    lo = max(lo, minimum)
                 hi = positions[following][1] - heights[node] - 34 if following is not None else y + 320
                 wishes = [positions[other][1] + offset for other, offset in neighbors[node]]
                 if lo > hi or not wishes:
@@ -232,7 +237,8 @@ def _align_column_ports(positions, columns, heights, wire_score, neighbors):
     return positions
 
 
-def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_ports=False):
+def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_ports=False,
+                       parallel=None):
     """Lay out new definitions with local input columns and socket-aware ordering."""
     nodes = list(tree.nodes)
     if not nodes:
@@ -252,7 +258,8 @@ def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_po
     widths = [node.width for node in nodes]
     edges = [(ids[l.from_node], ids[l.to_node], ports[ids[l.from_node]].get(l.from_socket, 38),
               ports[ids[l.to_node]].get(l.to_socket, 38)) for l in tree.links]
-    best = _compact_positions(tuple(widths), tuple(heights), tuple(edges), refine_columns, align_ports)
+    pair = tuple(ids[n] for n in parallel) if parallel else None
+    best = _compact_positions(tuple(widths), tuple(heights), tuple(edges), refine_columns, align_ports, pair)
     if best is None:
         mme_layout(tree, block_of, labels)
         return
@@ -261,7 +268,7 @@ def mme_compact_layout(tree, block_of, labels, *, refine_columns=False, align_po
 
 
 @lru_cache(maxsize=32)
-def _compact_positions(widths, heights, edges, refine_columns, align_ports):
+def _compact_positions(widths, heights, edges, refine_columns, align_ports, pair=None):
     """Cache only numeric geometry. No Blender IDs or socket references survive."""
     count = len(widths)
     before, after = defaultdict(list), defaultdict(list)
@@ -310,11 +317,22 @@ def _compact_positions(widths, heights, edges, refine_columns, align_ports):
             score = backward, crossing + obstruction, obstruction, length
             if best_score is None or score < best_score:
                 best, best_score = candidate, score
+    if pair:
+        # Reserve parallel channels between the two nodes above the other columns.
+        source, sink = pair
+        fixed = {source, sink, *(i for i, _ in after[sink])}
+        top = min((y for i, (_, y) in enumerate(best) if i not in fixed), default=0)
+        best = [(x + (165 if x >= xs[sink] else 0),
+                 -heights[source] - (22 if i == source else 66) if i in fixed else y - top)
+                for i, (x, y) in enumerate(best)]
+        columns = [[i for i in col if i not in fixed] for col in columns]
+        if len(edges) <= 450:
+            wire_score = _vertical_wire_scorer(best, widths, heights, edges)
     if refine_columns and len(edges) <= 450:
         best = _refine_columns(best, columns, heights, wire_score)
     if align_ports and len(edges) <= 450:
         neighbors = [before[node] + after[node] for node in range(count)]
-        best = _align_column_ports(best, columns, heights, wire_score, neighbors)
+        best = _align_column_ports(best, columns, heights, wire_score, neighbors, 0 if pair else None)
     return tuple(best)
 
 

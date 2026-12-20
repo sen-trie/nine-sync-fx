@@ -11,7 +11,7 @@ from ...nodes.backend_geo import MmeGeoBackend
 from ...nodes.socket import MmeSock
 from .controllers import DriverSource
 from .node_math import resolved_intrinsic, resolved_spatial_math
-from .position import PositionExec, is_passthrough
+from .position import PositionExec, capture_cull, discard_culled, is_passthrough, uses_corner_data
 
 VERTEX_CORE = "ninesync_fx_vertex_core"
 VERTEX_OWNER = "ninesync_fx_vertex_owner"
@@ -77,6 +77,8 @@ def install(obj, core, token):
         modifier.node_group = wrapper
     else:
         wrapper = modifier.node_group
+        if any(n.get(VERTEX_NODE) == token for n in wrapper.nodes):
+            raise FxUnsupported("The material already has a vertex writer. Restore its binding before applying.")
     node = None
     try:
         output = next(node for node in wrapper.nodes if node.type == "GROUP_OUTPUT" and node.is_active_output)
@@ -167,28 +169,19 @@ class VertexFields:
             raise FxUnsupported("Vertex discard requires native clipping support.")
         position = execution.local_position(self.outputs)
         self.position = None if is_passthrough(self.env, position) else position
-        self.split_corners = False
+        self.cull = execution.cull_mask
+        self.opacity_factor = None
+        self.split_corners = uses_corner_data(self.env, [self.cull])
         if analysis.loops or self.position is not None:
             polygons = self.env.obj.data.polygons
             if len(polygons):
                 first = polygons[0].material_index
-                self.split_corners = any(p.material_index != first for p in polygons)
+                self.split_corners |= any(p.material_index != first for p in polygons)
         if self.position is not None:
             # A raster vertex can have a different position at each material/UV seam.
             # Split the evaluated mesh, after skinning, when point-domain evaluation
             # would otherwise average those distinct corner inputs.
-            pending = [value.socket.node for value in self.position.c if isinstance(value, MmeSock)]
-            seen = set()
-            while pending:
-                node = pending.pop()
-                if node.name in seen:
-                    continue
-                seen.add(node.name)
-                if node.bl_idname == "GeometryNodeInputNamedAttribute":
-                    attribute = self.env.obj.data.attributes.get(node.inputs["Name"].default_value)
-                    if attribute and attribute.domain == "CORNER":
-                        self.split_corners = True
-                pending.extend(link.from_node for socket in node.inputs for link in socket.links)
+            self.split_corners |= uses_corner_data(self.env, self.position.c)
 
     def _uniform_lighting(self):
         """Move only scalar lighting expressions constant across the primitive.
@@ -213,7 +206,8 @@ class VertexFields:
                 elif not isinstance(source, DriverSource) or source.id != self.env.material:
                     continue
                 inputs = ()
-            elif node.type == "MATH" and node.operation in {"MULTIPLY", "ADD", "SUBTRACT"} and not node.use_clamp:
+            elif (node.type == "MATH" and node.operation in
+                  {"MULTIPLY", "ADD", "SUBTRACT", "MINIMUM", "MAXIMUM"} and not node.use_clamp):
                 inputs = node.inputs[:2]
             elif node.type == "CLAMP" and node.clamp_type == "MINMAX":
                 inputs = node.inputs[:3]
@@ -293,6 +287,76 @@ class VertexFields:
             return self.shader_env.value(ex, requested, values)
         return self.value(ex, semantic, self.outputs[semantic], requested)
 
+    def track_opacity(self, alpha):
+        # Only particle-style passes already changing topology. A varying
+        # multiplied into alpha is a sufficient zero test, even when the
+        # remaining factors include texture reads that only run per pixel.
+        if self.cull is None or self.position is None or not isinstance(alpha, MmeSock):
+            return
+        pending = [alpha.socket]
+        seen = set()
+        while pending:
+            socket = pending.pop()
+            if socket in seen:
+                continue
+            seen.add(socket)
+            node = socket.node
+            if node.type == "MATH" and node.operation == "MULTIPLY":
+                pending.extend(link.from_socket for inp in node.inputs[:2] for link in inp.links)
+                continue
+            for key, (name, lane) in self.descriptors.items():
+                if self.packed[name][lane].socket == socket and isinstance(self.exports[key], MmeSock):
+                    self.opacity_factor = key
+                    return
+
+    def _pack_live(self, active):
+        """Repack only surviving lanes after the surface compiler prunes unused reads."""
+        used = dict.fromkeys(self.descriptors[d][0] for d in active)
+        if len(used) <= (len(active) + 3) // 4:
+            # A completely dead pack can leave holes between surviving packs.
+            # Close those gaps without moving optional channels within a pack,
+            # so variants with and without sphere UVs can share a writer.
+            names = {}
+            for i, old in enumerate(used):
+                names[old] = f"{self.prefix}v{i}"
+                if old != names[old]:
+                    reader = self.packed[old][3].socket.node
+                    reader.attribute_name = names[old]
+                    reader.label = f"Interpolated vertex inputs {i}"
+            for descriptor in active:
+                old, channel = self.descriptors[descriptor]
+                self.descriptors[descriptor] = names[old], channel
+            return
+        B = self.shader_env.backend
+        # Affine variants can drop the leading UV or the sphere coordinates.
+        # Preserve their common lane order so the superset matcher can remove
+        # *all* packed stores across slots, including these sparse variants.
+        from ...common.constants import MME_KEY_PROP
+        from .interpolants import NORMAL
+        if (self.position is None and not self.env.analysis.loops
+                and len(self.env.obj.material_slots) > 1
+                and any(n.type == "GROUP" and n.node_tree and n.node_tree.get(MME_KEY_PROP, "").startswith(NORMAL)
+                        for n in self.env.backend.nodes)):
+            return
+        # Build fresh readers. Some old Separate Color nodes have already been
+        # pruned, and overwriting an earlier lane could redirect its new links.
+        for index, descriptor in enumerate(active):
+            lane = index % 4
+            if not lane:
+                name = f"{self.prefix}v{index // 4}"
+                attr = B.new("ShaderNodeAttribute")
+                attr.attribute_name = name
+                attr.label = f"Interpolated vertex inputs {index // 4}"
+                split = B.new("ShaderNodeSeparateColor")
+                B.links.new(attr.outputs["Color"], split.inputs[0])
+                outputs = [*split.outputs[:3], attr.outputs["Alpha"]]
+            old, channel = self.descriptors[descriptor]
+            for link in list(self.packed[old][channel].socket.links):
+                B.links.new(outputs[lane], link.to_socket)
+            self.descriptors[descriptor] = name, lane
+        from ...nodes.layout import mme_prune_tree
+        mme_prune_tree(B.tree)
+
     def finish(self):
         # Shader pruning determines which VS outputs actually reach the final surface.
         def used(descriptor):
@@ -302,8 +366,11 @@ class VertexFields:
                     return True
             return False
         active = {descriptor: source for descriptor, source in self.exports.items() if used(descriptor)}
-        if not active and self.position is None and not self.env.analysis.loops:
-            return ()
+        self._pack_live(active)
+        states = self.env.analysis.shader_pass.states
+        points = str(states.get("fillmode", "")).strip().lower() in ("point", "1")
+        if not active and self.position is None and not self.env.analysis.loops and not points and self.cull is None:
+            return tuple(sorted(self.env.warnings))
         B = self.env.backend
         geometry = B.new_input("Geometry", "NodeSocketGeometry", "Geometry")
         original_normal = None
@@ -328,21 +395,37 @@ class VertexFields:
         index = B.new("GeometryNodeInputMaterialIndex")
         selection = B.cmp("==", MmeSock(index.outputs[0]), float(self.slot))
         remainder = None
-        if self.env.analysis.loops:
+        if self.env.analysis.loops or points or self.cull is not None:
             from .instances import duplicate
             separate = B.new("GeometryNodeSeparateGeometry")
             separate.domain = "FACE"
             B.links.new(geometry.socket, separate.inputs["Geometry"])
             B.feed(separate.inputs["Selection"], selection)
             remainder = separate.outputs["Inverted"]
-            geometry = duplicate(self.env, MmeSock(separate.outputs["Selection"]))
+            geometry = MmeSock(separate.outputs["Selection"])
+            if self.env.analysis.loops:
+                geometry = duplicate(self.env, geometry)
+        if self.cull is not None:
+            geometry, mask = capture_cull(B, geometry, self.cull)
+        hidden = None
+        if not points and self.opacity_factor in active:
+            # Corner booleans convert to true on a face only when every
+            # corner is true. Capture before position and index changes.
+            capture = B.new("GeometryNodeCaptureAttribute")
+            capture.domain = "CORNER"
+            capture.capture_items.new("BOOLEAN", "Zero opacity")
+            B.links.new(geometry.socket, capture.inputs["Geometry"])
+            factor = active[self.opacity_factor]
+            B.feed(capture.inputs["Zero opacity"], B.cmp("<=", B.unary("abs", factor), 0.0))
+            hidden = capture.outputs["Zero opacity"]
+            geometry = MmeSock(capture.outputs["Geometry"])
         packed = {}
         for descriptor, value in active.items():
             name, channel = self.descriptors[descriptor]
             packed.setdefault(name, [0.0] * 4)[channel] = value
         for name, values in packed.items():
             store = B.new("GeometryNodeStoreNamedAttribute")
-            store.domain = "CORNER"
+            store.domain = "POINT" if points else "CORNER"
             store.data_type = "FLOAT_COLOR"
             store.inputs["Name"].default_value = name
             store.label = "Interpolated VS values"
@@ -361,6 +444,20 @@ class VertexFields:
             B.feed(setter.inputs["Selection"], selection)
             B.links.new(position.socket, setter.inputs["Position"])
             geometry = MmeSock(setter.outputs["Geometry"])
+            B.tree["ninesync_fx_vertex_deforms"] = True
+        if self.cull is not None:
+            geometry = discard_culled(B, geometry, mask)
+            B.tree["ninesync_fx_vertex_deforms"] = True
+        if hidden is not None:
+            drop = B.new("GeometryNodeDeleteGeometry")
+            drop.domain, drop.mode = "FACE", "ALL"
+            drop.label = "Skip fully transparent particles"
+            B.links.new(geometry.socket, drop.inputs["Geometry"])
+            B.links.new(hidden, drop.inputs["Selection"])
+            geometry = MmeSock(drop.outputs["Geometry"])
+        if points:
+            from .point_fill import point_fill
+            geometry = point_fill(self.env, geometry)
             B.tree["ninesync_fx_vertex_deforms"] = True
         if remainder is not None:
             join = B.new("GeometryNodeJoinGeometry")

@@ -3,7 +3,6 @@
 import json
 import re
 from pathlib import Path
-from uuid import uuid4
 
 import bpy
 
@@ -11,8 +10,8 @@ from ...fx.entry import fx_entry, fx_run_entry
 from ...fx.annotations import fx_annotation
 from ...fx.errors import FxUnsupported
 from ...fx.interp.executor import FxExec
-from ...fx.semantics import fx_classify_global, fx_sampler_slot, fx_sampler_texture_global
-from ...fx.textures import FxTextureStore
+from ...fx.semantics import fx_classify_global, fx_is_render_target, fx_sampler_slot, fx_sampler_texture_global
+from ...fx.textures import FxTextureStore, fx_border_color
 from ...nodes.images import mme_effect_image
 from ...fx.types import FxValue, fx_count, fx_is_numeric, fx_resolve_type
 from ...fx.params import fx_vs_globals
@@ -22,13 +21,13 @@ from ...nodes.backend_ps import MmePsBackend
 from ...nodes.socket import MmeSock
 from .node_math import resolved_intrinsic, resolved_math, surface_group
 from .node_library import call
-from .analysis import DEFORM
+from .analysis import DEFORM, MATERIAL, depth_disabled, strict_depth_test, transparent_pass, writes_stencil_only
 from .scene_inputs import (
     LIGHT_AUTO, LIGHT_TRANSFORM, SceneCameraRequired, camera_projection, light_direction_source,
-    view_matrix, world_matrix, world_position,
+    camera_direction, camera_position, model_view, view_matrix, world_matrix,
 )
 from .controllers import (
-    AXES, CONTROL_DATA, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource,
+    AXES, CONTROL_REF, CONTROL_ABSENT_MORPHS, AbsentMorph, DriverSource, store_controls,
     DriverExpression, resolve, wire, wire_expression, wire_time,
 )
 
@@ -73,6 +72,14 @@ def bind_light_attribute(obj, key, material, light):
     if not isinstance(key, str) or not _LIGHT_KEY.fullmatch(key):
         raise FxUnsupported("Invalid light attribute. Rebuild the material effect.")
     color = key.startswith("nsfx_light_color_")
+    if color and key in obj:
+        from . import interpolants, motion_inputs
+        from .vertex import VERTEX_OWNER
+        for modifier in obj.modifiers:
+            if modifier.type == 'NODES' and modifier.node_group and modifier.node_group.get(VERTEX_OWNER) == obj:
+                shader = modifier.node_group.get(interpolants.SHADER)
+                if shader:
+                    motion_inputs.restore_light_colors(obj, shader, key)
     if key not in obj:
         obj[key] = [154.0 / 255.0] * 3 if color else list(DEFAULT_LIGHT_DIRECTION)
     path = f'["{key}"]'
@@ -97,7 +104,7 @@ def remove_light_attribute(obj, key):
 
 def material_light_source(material, light, kind, index):
     if kind == "color":
-        return (DriverSource(light.data, "color", index=index)
+        return (DriverSource(light, "data.color", index=index)
                 if light and light.type == "LIGHT" else 154.0 / 255.0)
     manual = DriverSource(material, f'["{LIGHT_VECTOR}"]', index=index)
     mode = DriverSource(material, f'["{MANUAL_LIGHT}"]')
@@ -146,6 +153,24 @@ def validate_base_image(image):
             raise FxUnsupported(f"Base image file is missing: {image.filepath}.")
 
 
+def material_toon_image(material):
+    tree = material.node_tree if material else None
+    node = tree.nodes.get("mmd_toon_tex") if tree else None
+    image = getattr(node, "image", None)
+    if image:
+        try:
+            validate_base_image(image)
+        except FxUnsupported:
+            return None
+    return image
+
+
+def _transform_source(source):
+    return isinstance(source, DriverSource) and (
+        source.path.startswith(("matrix_world[", "camera.matrix_world["))
+        or source.axis and source.transform == "LOC")
+
+
 class ModelInputs:
     def __init__(self, analysis, backend, obj, scene, material, image, bindings, units, light, pass_context=None):
         self.program = analysis.program
@@ -158,6 +183,7 @@ class ModelInputs:
         from .material_morphs import MaterialMorphs
         self.material_morphs = MaterialMorphs(self) if self.mmd_shading else None
         self.image = image
+        self.toon_fallback = None
         self.bindings = bindings
         self.units = units
         self.light = light
@@ -186,14 +212,15 @@ class ModelInputs:
         self.vertex_pipeline = None
         self.vertex_parameters = {}
         self.recover_position = False
-        self.projection_roots = set()
+        self.projection_roots = {}
         self.projection_camera_error = None
+        self.gradients = {}
+        self.pixel_size = None
 
     def driven(self, label, source):
         # Object and camera matrices can feed multiple semantics in one
         # stage. Keep retargetable controller and light inputs independent.
-        transform = isinstance(source, DriverSource) and (
-            source.path.startswith("matrix_world[") or source.axis and source.transform == "LOC")
+        transform = _transform_source(source)
         if transform and source in self.transform_inputs:
             return self.transform_inputs[source]
         node = self.backend.new("ShaderNodeValue")
@@ -213,8 +240,7 @@ class ModelInputs:
             socket = link.from_socket
             outgoing[socket] = None if socket in outgoing else link
         for name, source in list(self.pending.items()):
-            if not isinstance(source, DriverSource) or not (
-                    source.path.startswith("matrix_world[") or source.axis and source.transform == "LOC"):
+            if not _transform_source(source):
                 continue
             node = B.nodes.get(name)
             if node is None or node.keys():
@@ -236,7 +262,7 @@ class ModelInputs:
                 color = kind == "color"
                 node = B.new("ShaderNodeAttribute")
                 node.attribute_type = "OBJECT"
-                node.attribute_name = ("nsfx_light_color_" if color else "nsfx_light_") + uuid4().hex
+                node.attribute_name = ("nsfx_light_color_" if color else "nsfx_light_") + B.tree["ninesync_fx_token"]
                 node.label = "Light color" if color else "World light direction"
                 self.light_attributes[kind] = B.split_vector(MmeSock(node.outputs["Vector"]))
                 B.tree[LIGHT_COLOR_ATTRIBUTE if color else LIGHT_ATTRIBUTE] = node.attribute_name
@@ -249,9 +275,33 @@ class ModelInputs:
         return ex.convert(FxValue(("f", (len(parts),)), parts), t)
 
     def screen_derivative(self, value, axis, *, coarse=False):
-        if self.backend.known(value) is None:
-            self.warnings.add("Material conversion evaluates authored screen derivatives as zero. Rendered Scene can evaluate pixel derivatives.")
-        return 0.0
+        B = self.backend
+        if B.known(value) is not None:
+            return 0.0
+        vertex = self.vertex_pipeline
+        clip = vertex.outputs.get("POSITION0") if vertex else None
+        if B.tree_tag != "SH" or not self.scene.camera or not clip or clip.t != ("f", (4,)):
+            self.warnings.add("Without projected vertex interpolation, screen derivatives evaluate as zero.")
+            return 0.0
+        from .sampling import surface_gradient
+        self.warnings.add("Screen derivatives use surface gradients at render resolution. GPU quad sampling may differ.")
+        key = B.key(value)
+        if key not in self.gradients:
+            if self.pixel_size is None:
+                # Cycles offsets Window and mesh attributes along different
+                # axes. Interpolate clip coordinates in the same basis as UVs.
+                xyw = FxValue(("f", (3,)), [clip.c[i] for i in (0, 1, 3)])
+                x, y, w = vertex.value(FxExec(self.program, B, self), "clip_xyw", xyw, xyw.t).c
+                self.gradient_screen = [B.mul(0.5, B.div(a, w)) for a in (x, y)]
+                scale = self.driven("Resolution percentage", DriverSource(self.scene, "render.resolution_percentage", scale=0.01))
+                self.pixel_size = [B.div(1.0, B.mul(scale, self.driven(
+                    f"Resolution {a}", DriverSource(self.scene, f"render.resolution_{a}")))) for a in "xy"]
+            gradient = surface_gradient(B, value, self.gradient_screen)
+            self.gradients[key] = tuple(B.mul(d, size) for d, size in zip(gradient, self.pixel_size))
+        dx, dy = self.gradients[key]
+        if axis == "width":
+            return B.add(B.unary("abs", dx), B.unary("abs", dy))
+        return dx if axis == "x" else dy
 
     def global_value(self, ex, g):
         try:
@@ -267,15 +317,19 @@ class ModelInputs:
                 self.projection_camera_error = camera_error
             return self.unavailable_value(t, f"global {g.name}: {error}", camera_error)
 
-    def unavailable_value(self, t, description, camera_error=None):
+    def unavailable_value(self, t, description, error=None):
         values = []
         for component in range(fx_count(t[1])):
             key = f"Unavailable {description}.{component}"
-            self.unavailable[key] = camera_error or description
+            self.unavailable[key] = error or description
             values.append(self.backend.new_input(key, label=key))
         return FxValue(t, values)
 
     def _global_value(self, ex, g):
+        if g.name == "TimeTexArray" and g.semantic == "TEXTUREVALUE":
+            from .flow_board import matches, playback
+            if matches(ex):
+                return playback(ex)
         if self.analysis.loops:
             names = {item[0] for item in self.analysis.loops}
             if g.name in names:
@@ -293,6 +347,21 @@ class ModelInputs:
         source = fx_classify_global(g, self.program)
         t = fx_resolve_type(g.type, self.program)
         semantic = g.semantic or ""
+        # An unbound host color would fold the entire pixel shader to
+        # transparent black. Keep the multiplier editable on the material.
+        host_color = (source is None and g.name in ("EgColor", "egColor")
+                      and not semantic and g.type == "float4" and g.init is None
+                      and g.array is None and not {"static", "const", "shared"} & set(g.quals))
+        if host_color:
+            source = ("param", g.name)
+            self.warnings.add(f"Unbound {g.name} uses an editable white RGBA multiplier.")
+        if (source is None and not semantic and g.name == "VertexCount" and g.init is None
+                and t == ("i", ()) and g.array is None and self.backend.tree_tag == "GN"):
+            mesh = self.backend.new_input("Geometry", "NodeSocketGeometry", "Geometry")
+            size = self.backend.new("GeometryNodeAttributeDomainSize")
+            size.component = "MESH"
+            self.backend.links.new(mesh.socket, size.inputs["Geometry"])
+            return FxValue(t, [MmeSock(size.outputs["Point Count"])])
         if source is None:
             if semantic and t not in ("sampler", "texture"):
                 raise FxUnsupported(f"Unsupported global {g.name}: {semantic}.")
@@ -311,7 +380,8 @@ class ModelInputs:
                     return ex.convert(result, t)
                 return self.vertex_pipeline.value(ex, "uniform_" + g.name,
                                                  value, t)
-            meta = self.program.params[g.name]
+            meta = ({"default": (1., 1., 1., 1.), "help": "External color multiplier (RGBA)"}
+                    if host_color else self.program.params[g.name])
             if len(g.name) > 50:
                 raise FxUnsupported(f"Runtime parameter name is too long: {g.name}.")
             values = []
@@ -357,21 +427,51 @@ class ModelInputs:
             return self.value(ex, t, parts[:count])
         if kind == "time" and t == ("f", ()):
             return ex.scalar(self.driven(g.name, self.scene))
-        if kind == "matrix" and self.stage == "vs" and source[1:] == ("WORLDVIEWPROJECTION", "", "camera"):
-            if self.recover_position or self.vertex_fields:
-                if self.scene.camera is not None or self.vertex_fields:
-                    values = camera_projection(self)
-                    self.projection_roots.add(tuple(self.backend.key(value) for value in values))
-                    return FxValue(t, values)
-            values = []
-            for i in range(16):
-                key = f"Projection {g.name}.{i}"
-                self.projections.add(key)
-                values.append(self.backend.new_input(key, label=key))
-            if self.recover_position:
+        if (kind == "matrix" and self.stage == "vs" and source[2:] == ("", "camera")
+                and source[1] in ("WORLDVIEWPROJECTION", "VIEWPROJECTION", "PROJECTION")):
+            recover = self.recover_position or self.vertex_fields
+            if recover and (self.scene.camera is not None or self.vertex_fields):
+                values = camera_projection(self, semantic=source[1])
+            else:
                 # A final projection can be proven and stripped without evaluating a camera.
-                self.projection_roots.add(tuple(self.backend.key(value) for value in values))
+                values = []
+                for i in range(16):
+                    key = f"Projection {g.name}.{i}"
+                    self.projections.add(key)
+                    values.append(self.backend.new_input(key, label=key))
+            if recover:
+                self.projection_roots[tuple(self.backend.key(value) for value in values)] = source[1]
             return FxValue(t, values)
+        if kind == "matrix" and (self.vertex_pipeline or self.backend.tree_tag == "GN"):
+            vertex = self.vertex_pipeline
+            provider = vertex.env if vertex else self
+            values = None
+            if source[1] == "VIEW" and source[3] == "light" and (self.light or self.light_material):
+                values = model_view(provider, True)
+            elif source[3] == "camera":
+                if source[1] == "WORLDVIEW":
+                    values = model_view(provider)
+                elif vertex and source[1] in ("WORLDVIEWPROJECTION", "VIEWPROJECTION", "PROJECTION"):
+                    values = camera_projection(provider, semantic=source[1])
+                elif "INVERSE" in source[2] and source[1] in ("WORLD", "VIEW"):
+                    values = world_matrix(provider, self.obj) if source[1] == "WORLD" else view_matrix(provider)
+            if values is not None:
+                if "INVERSE" in source[2]:
+                    backend = provider.backend
+                    inverse = backend.new("FunctionNodeInvertMatrix")
+                    backend.links.new(backend.matrix_of(values).socket, inverse.inputs[0])
+                    split = backend.new("FunctionNodeSeparateMatrix")
+                    backend.links.new(inverse.outputs[0], split.inputs[0])
+                    values = [MmeSock(out) for out in split.outputs[:16]]
+                if vertex:
+                    # Export only the matrix lanes the pixel shader actually reads.
+                    lanes = ("f", (4,))
+                    values = [v for i in range(0, 16, 4)
+                              for v in vertex.value(ex, f"{source[3]}_{source[1]}_{source[2]}_{i}",
+                                                    FxValue(lanes, values[i:i+4]), lanes).c]
+                if "TRANSPOSE" in source[2]:
+                    values = [values[col * 4 + row] for row in range(4) for col in range(4)]
+                return ex.convert(FxValue(("f", (4, 4)), values), t)
         if kind == "matrix" and source[3] == "camera" and source[1] in ("WORLD", "VIEW"):
             if source[2] not in ("", "TRANSPOSE"):
                 raise FxUnsupported(f"Matrix inverse semantic {semantic} requires an inverse provider.")
@@ -380,8 +480,10 @@ class ModelInputs:
                 values = [values[col * 4 + row] for row in range(4) for col in range(4)]
             return self.value(ex, t, values) if len(t[1]) < 2 else FxValue(t, values)
         if kind == "position" and source[1] == "camera":
-            parts = world_position(self, self.scene.camera)
+            parts = camera_position(self)
             return self.value(ex, t, (parts + [1.0])[:count])
+        if kind == "direction" and source[1] == "camera":
+            return self.value(ex, t, (camera_direction(self) + [0.0])[:count])
         if kind == "light_color":
             if source[1] == "DIFFUSE":
                 return self.value(ex, t, ([0.0, 0.0, 0.0] + [1.0])[:count])
@@ -462,18 +564,18 @@ class ModelInputs:
         if semantic == "TOONCOLOR":
             morphs = (self.material_morphs if fx_technique_pass_type(self.analysis.technique, self.program) == "object_ss"
                       else None)
-            node = self.material.node_tree.nodes.get("mmd_toon_tex") if self.material.node_tree else None
-            if not node or not getattr(node, "image", None):
+            toon = material_toon_image(self.material) or self.toon_fallback
+            if not toon:
                 mmd = getattr(self.material, "mmd_material", None)
                 if self.mmd_shading and not mmd.is_shared_toon_texture and not mmd.toon_texture:
                     values = [1.0]*count
                     return morphs.apply(semantic, values) if morphs else values
-                raise FxUnsupported("TOONCOLOR requires the original model's toon image.")
-            validate_base_image(node.image)
+                raise FxUnsupported("TOONCOLOR needs a toon image. Choose a fallback in Apply MME Effect.")
+            validate_base_image(toon)
             # Native MMD's byte-to-TOONCOLOR conversion divides RGB by 256,
             # whereas texture sampling divides by 255. Packed native probes
             # distinguish this from output-byte rounding. Its base alpha is 1.
-            rgb = self.sample_image(node.image, 0.0, 1.0, "Closest", "EXTEND")[:3]
+            rgb = self.sample_image(toon, 0.0, 1.0, "Closest", "EXTEND")[:3]
             values = ([self.backend.mul(value, 255.0/256.0) for value in rgb] + [1.0])[:count]
             return morphs.apply(semantic, values) if morphs else values
         material = self.material
@@ -507,6 +609,65 @@ class ModelInputs:
             values = [self.backend.max(value, 0.1) for value in values]
         return values
 
+    def sample_volume(self, ex, info, u, v, w, lod):
+        from .volume import sample_volume, volume_image
+        texture = fx_sampler_texture_global(self.program, info)
+        path = (FxTextureStore(self.program, None).resource_path(texture)
+                if texture and texture.semantic in (None, "", "TEXTURE") else None)
+        if not path:
+            raise FxUnsupported("A material volume sampler needs a static DDS resource.")
+        default = info.state("filter", info.defaults(self.stage)[0])
+        allowed = {"texture", "filter", "minfilter", "magfilter", "mipfilter", "addressu", "addressv", "addressw"}
+        if (set(info.states) - allowed
+                or info.state("mipfilter", "NONE") not in ("NONE", "POINT", "LINEAR")
+                or any(info.state(key, default) != "LINEAR" for key in ("minfilter", "magfilter"))
+                or any(info.state("address" + axis, info.default_address(self.stage) if axis != "w" else "WRAP")
+                       != "WRAP" for axis in "uvw")):
+            raise FxUnsupported("Live volume sampling requires linear filtering and WRAP on all axes.")
+        return sample_volume(self, volume_image(path), (u, v, w))
+
+    def sample_cube(self, info, direction, lod):
+        from .cubemap import cube_image, cube_uv
+        texture = fx_sampler_texture_global(self.program, info)
+        store = FxTextureStore(self.program, None)
+        static = texture and texture.semantic in (None, "", "TEXTURE")
+        path = store.resource_path(texture) if static else None
+        image = None
+        if not path and texture and not texture.semantic and "shared" in texture.quals:
+            path = store.shared_cube_path(texture)
+        if (not path and static and "shared" not in texture.quals
+                and self.material and self.material.node_tree):
+            node = self.material.node_tree.nodes.get(texture.name)
+            source = node.image if node and node.type == "TEX_IMAGE" else None
+            if source and source.get("ninesync_cube") and source.size[0] * 2 == source.size[1] * 3:
+                image = source
+            elif source and source.source == "FILE" and not source.packed_file:
+                candidate = Path(bpy.path.abspath(source.filepath, library=source.library))
+                if candidate.suffix.lower() == ".dds" and candidate.is_file():
+                    path = candidate
+            if path or image:
+                self.warnings.add(f"Bound cube {texture.name!r} from the original material's named DDS image node.")
+        if not path and image is None:
+            if static:
+                resource = store.resource_name(texture) or texture.name
+                raise FxUnsupported(f"Missing static DDS cube {resource!r} for {texture.name!r}.")
+            raise FxUnsupported("A material cube sampler needs a static DDS resource.")
+        level = self.backend.known(lod) if lod is not None else 0.
+        if level is None or not float(level).is_integer():
+            raise FxUnsupported("Static cube maps require a constant integer mip level.")
+        level = max(0, int(level))
+        if level and image is not None:
+            raise FxUnsupported("A packed cube atlas contains only one level. Bind the source DDS for mip sampling.")
+        if image is None:
+            image = cube_image(path, level)
+        u, v = cube_uv(self.backend, direction, image)
+        self.warnings.add("Cube sampling uses DDS faces with clamped edges.")
+        if info.state("minfilter", "LINEAR") == "POINT":
+            return self.sample_image(image, u, v, "Closest", "EXTEND")
+        if self.stage == "ps":
+            return self.sample_base_linear(image, u, v, "EXTEND")
+        return self.sample_image(image, u, v, "Linear", "EXTEND")
+
     def sample(self, ex, info, u, v, lod):
         texture = fx_sampler_texture_global(self.program, info)
         default_filter = "POINT" if self.stage == "vs" else "LINEAR"
@@ -526,18 +687,93 @@ class ModelInputs:
             return self.backend.image_sample(image, "Closest" if filters[0] == "POINT" else "Linear", "EXTEND", u, v)
         if texture and texture.name in self.texture_writers:
             return self.sample_target(ex, texture.name, u, v, info, lod)
+        if (texture and texture.name == "HgShadow_ViewportMap2" and "shared" in texture.quals
+                and texture.semantic == "RENDERCOLORTARGET" and info.name == "HgShadow_ViewportMapSamp"
+                and self.stage == "ps" and not self.pass_context and ex.frames
+                and ex.frames[-1].function.name == "HgShadow_GetSelfShadowRate"):
+            # Some versions call the helper even without the accessory.
+            # Its red channel stores occlusion, not visibility.
+            from .unshadowed import hg_shadow_mask
+            if hg_shadow_mask(self.program, ex.frames[-1].function):
+                target, _ = resolve(self.scene, self.obj, "HgShadow.x", "", 1,
+                                    self.bindings, self.units, base="b")
+                if target is None:
+                    self.optional_controls.add("HgShadow.x")
+                    self.warnings.add("HgShadow.x is absent. The material uses zero screen occlusion.")
+                    return [0., 0., 0., 1.]
+        if (texture and texture.semantic == "RENDERCOLORTARGET" and self.stage == "ps" and not self.pass_context
+                and (info.name, texture.name) in self.analysis.neutral_visibility):
+            self.warnings.add("Converted the base material without screen shadows or ambient occlusion.")
+            return [1.0, 0.0, 0.0, 1.0]
         material_sampler = texture and texture.semantic == "MATERIALTEXTURE"
         sampler_zero = info and not info.texture and (info.register or "").lower().replace(" ", "") in ("s0", "")
         image = self.image if material_sampler or sampler_zero else None
+        if sampler_zero and info.native_slot == 0 and (info.name or "").lower().startswith("toon"):
+            image = material_toon_image(self.material) or self.toon_fallback
+            self.warnings.add("Interpreted an unbound toon sampler at s0 as the model toon texture.")
+        frame_mask = None
+        if texture and texture.semantic == "ANIMATEDTEXTURE":
+            from ...fx.textures import fx_find_file
+            from .animated_texture import frame_atlas, frame_uv
+            name = fx_annotation(texture, "ResourceName", self.program)
+            path = fx_find_file(self.program.folder, name) if isinstance(name, str) and name else None
+            if not path:
+                raise FxUnsupported(f"Missing animated texture {texture.name!r}.")
+            modes = {info.state(k, "WRAP") for k in ("addressu", "addressv")}
+            if modes not in ({"CLAMP"}, {"WRAP"}) or lod is not None:
+                raise FxUnsupported("Animated texture tiles require matching wrap or clamp without explicit LOD.")
+            wrap = "WRAP" in modes
+            image = frame_atlas(path, wrap=wrap)
+            if wrap:
+                B = self.backend
+                u, v = (B.sub(c, B.unary("floor", c)) for c in (u, v))
+            u, v, frame_mask = frame_uv(self, texture, image, u, v)
         if texture and texture.semantic in ("MATERIALSPHEREMAP", "MATERIALTOONTEXTURE"):
             name = "mmd_sphere_tex" if texture.semantic == "MATERIALSPHEREMAP" else "mmd_toon_tex"
             node = self.material.node_tree.nodes.get(name) if self.material and self.material.node_tree else None
             image = node.image if node and node.type == "TEX_IMAGE" else None
-        if image is None and texture and not texture.semantic:
+            if texture.semantic == "MATERIALTOONTEXTURE":
+                image = material_toon_image(self.material) or self.toon_fallback
+                if not image:
+                    raise FxUnsupported("Missing toon texture. Choose a fallback in Apply MME Effect.")
+        if image is None and texture and texture.semantic in (None, "", "TEXTURE"):
             path = FxTextureStore(self.program, None).resource_path(texture)
             image = mme_effect_image(path) if path else None
+            if (image is None and self.material and self.material.node_tree
+                    and "shared" not in texture.quals and texture.type.lower() in ("texture", "texture2d")):
+                node = self.material.node_tree.nodes.get(texture.name)
+                if node and node.type == "TEX_IMAGE" and node.image:
+                    image = node.image
+                    self.warnings.add(f"Bound {texture.name!r} from the original material's named image node.")
         if image is None:
-            raise FxUnsupported(f"Unsupported or missing texture source {getattr(info, 'name', None)!r}.")
+            sampler = getattr(info, "name", None)
+            if material_sampler or sampler_zero:
+                raise FxUnsupported(f"Sampler {sampler!r} needs a diffuse image on the source material.")
+            if texture is None:
+                raise FxUnsupported(f"Sampler {sampler!r} has no resolved texture binding.")
+            if fx_is_render_target(texture) or texture.semantic == "RENDERTARGET":
+                error = FxUnsupported(
+                    f"Sampler {sampler!r} requires render target {texture.name!r} "
+                    f"({texture.semantic}) from another pass.")
+                if (isinstance(ex, MaterialExec) and self.stage == "ps" and not self.pass_context
+                        and texture.semantic == "RENDERCOLORTARGET"):
+                    return self.unavailable_value(("f", (4,)), f"image sample {len(self.unavailable)}", error).c
+                raise error
+            if texture.semantic == "MATERIALSPHEREMAP":
+                raise FxUnsupported(f"Sampler {sampler!r} needs a sphere map on the source material.")
+            resource = fx_annotation(texture, "ResourceName", self.program)
+            if resource:
+                raise FxUnsupported(f"Sampler {sampler!r} could not load {resource!r} for {texture.name!r}.")
+            kind = texture.semantic or ("shared texture" if "shared" in texture.quals else "texture")
+            error = FxUnsupported(f"Sampler {sampler!r} has no image for {kind} {texture.name!r}.")
+            if (isinstance(ex, MaterialExec) and self.stage == "ps" and not self.pass_context
+                    and texture.semantic in (None, "", "TEXTURE") and "shared" not in texture.quals):
+                # A legacy texture read may be overwritten before output.
+                # Keep distinct samples distinct until graph pruning, then
+                # reject any unresolved channel still used by the material.
+                label = f"image sample {len(self.unavailable)}"
+                return self.unavailable_value(("f", (4,)), label, error).c
+            raise error
         validate_base_image(image)
         explicit_level = None
         if lod is not None:
@@ -550,11 +786,45 @@ class ModelInputs:
                 self.warnings.add("Explicit FX texture LOD uses Blender's material texture filtering.")
         address_u, address_v = (info.state(key, "WRAP") for key in ("addressu", "addressv"))
         modes = {"WRAP": "REPEAT", "CLAMP": "EXTEND", "MIRROR": "MIRROR"}
+        if "BORDER" in (address_u, address_v):
+            if any(fx_border_color(self.program, info)):
+                raise FxUnsupported("Material texture borders require transparent black.")
+            modes["BORDER"] = "CLIP"
+        if (address_u != address_v and "CLAMP" in (address_u, address_v)
+                and texture and texture.semantic in (None, "", "TEXTURE") and explicit_level in (None, 0)):
+            # Constrain only the clamped coordinate to outer texel centers.
+            # The native sampler can then filter across the other axis's seam.
+            axis = int(address_v == "CLAMP")
+            radius = 0.5 / image.size[axis]
+            value = self.backend.native_node("ShaderNodeClamp", "Clamp " + "UV"[axis], {"clamp_type": "MINMAX"},
+                                             [("Value", (u, v)[axis]), ("Min", radius), ("Max", 1 - radius)], "Result")
+            if axis:
+                v, address_v = value, address_u
+            else:
+                u, address_u = value, address_v
+            if info.state("mipfilter") != "NONE":
+                self.warnings.add("Mixed texture addressing clamps to base-level texel centers during mip filtering.")
         if address_u != address_v or address_u not in modes:
-            raise FxUnsupported("The material profile requires matching wrap, clamp or mirror modes on U/V.")
-        supported = {"texture", "addressu", "addressv", "minfilter", "magfilter", "mipfilter", "filter", "maxanisotropy"}
+            raise FxUnsupported("The material profile requires matching wrap, clamp, mirror or border modes on U/V.")
+        # AddressW has no effect on two-dimensional lookups.
+        supported = {"texture", "addressu", "addressv", "addressw", "minfilter", "magfilter",
+                     "mipfilter", "filter", "maxanisotropy", "srgbtexture", "bordercolor"}
         if set(info.states) - supported:
             raise FxUnsupported(f"Unsupported sampler states: {', '.join(sorted(set(info.states) - supported))}.")
+        srgb = info.state("srgbtexture", "FALSE")
+        if srgb not in ("0", "1", "TRUE", "FALSE"):
+            raise FxUnsupported(f"Unsupported sRGB sampler setting {srgb}.")
+        rgba = self._sample_2d(ex, texture, image, info, u, v, explicit_level, default_filter, modes[address_u])
+        if frame_mask is not None:
+            B = self.backend
+            value = B.vm("DOT_PRODUCT", "Grayscale frame", B.vector_of(rgba[:3]), frame_mask, output="Value")
+            rgba = [value, value, value, 1.0]
+        if srgb in ("1", "TRUE") and (self.mmd_shading or image.colorspace_settings.name != "sRGB"):
+            from .node_math import decode_sampler_rgb
+            return decode_sampler_rgb(self.backend, rgba)
+        return rgba
+
+    def _sample_2d(self, ex, texture, image, info, u, v, explicit_level, default_filter, extension):
         filters = [info.state(key, info.state("filter", default_filter)) for key in ("minfilter", "magfilter")]
         filters = ["POINT" if value == "NONE" else value for value in filters]
         if len(set(filters)) != 1 or filters[0] not in ("POINT", "LINEAR", "ANISOTROPIC"):
@@ -566,15 +836,19 @@ class ModelInputs:
         _, native_mip = info.defaults(self.stage)
         mip_filter = info.state("mipfilter", info.state("filter", native_mip))
         interpolation = "Closest" if filters[0] in ("POINT", "NONE") or info.state("filter") in ("POINT", "MIN_MAG_MIP_POINT", "NONE") else "Linear"
+        if texture and texture.semantic == "MATERIALSPHEREMAP" and interpolation == "Closest":
+            # Moving UV math across interpolation can change which side of
+            # a texel boundary a sample lands on, even for an affine map.
+            self.backend.tree["ninesync_fx_point_sphere"] = True
         if explicit_level is not None:
             from math import floor, log2
             if mip_filter not in ("NONE", "POINT", "LINEAR"):
                 raise FxUnsupported(f"Unsupported explicit vertex mip filter: {mip_filter}.")
             level = min(max(explicit_level, 0.0), floor(log2(max(image.size)))) if mip_filter != "NONE" else 0.0
             low = floor(level + .5) if mip_filter == "POINT" else floor(level)
-            result = self.sample_image(image, u, v, interpolation, modes[address_u], low)
+            result = self.sample_image(image, u, v, interpolation, extension, low)
             if mip_filter == "LINEAR" and level != low:
-                high = self.sample_image(image, u, v, interpolation, modes[address_u], low + 1)
+                high = self.sample_image(image, u, v, interpolation, extension, low + 1)
                 result = [ex.B.add(a, ex.B.mul(level-low, ex.B.sub(b, a))) for a, b in zip(result, high)]
             return result
         # Inline buffer functions approximate the filtering of their final
@@ -582,12 +856,12 @@ class ModelInputs:
         # base-only sampling inside that approximation drops the target's mips.
         if self.mmd_shading and self.stage == "ps" and mip_filter == "NONE" and not self.visiting_targets:
             if interpolation == "Closest":
-                return self.sample_image(image, u, v, interpolation, modes[address_u])
+                return self.sample_image(image, u, v, interpolation, extension)
             if filters[0] == "LINEAR":
-                return self.sample_base_linear(image, u, v, modes[address_u])
+                return self.sample_base_linear(image, u, v, extension)
         if "mipfilter" in info.states:
             self.warnings.add("Blender chooses its own mip filtering.")
-        return self.sample_image(image, u, v, interpolation, modes[address_u])
+        return self.sample_image(image, u, v, interpolation, extension)
 
     def sample_base_linear(self, image, u, v, extension):
         from .sampling import sample_base_linear
@@ -641,7 +915,11 @@ class ModelInputs:
             raise FxUnsupported(f"Render-target feedback is unavailable: {name}.")
         if any(self.target_order[name] >= self.target_order[parent] for parent in self.visiting_targets):
             raise FxUnsupported(f"Buffer pass needs a prior render target: {name}.")
-        if lod is not None and ex.B.known(lod) != 0.0:
+        # With mip sampling explicitly disabled, even a tex2Dlod query
+        # addresses the base image. Single-level targets likewise clamp to it.
+        target = self.program.globals[name]
+        if (lod is not None and ex.B.known(lod) != 0.0 and info.state("mipfilter") != "NONE"
+                and fx_annotation(target, "MipLevels", self.program, 1) != 1):
             raise FxUnsupported(f"Buffer target {name} needs rendered mip levels for nonzero or dynamic LOD.")
         default_filter = "POINT" if self.stage == "vs" else "LINEAR"
         filters = [info.state(key, info.state("filter", default_filter)) for key in ("minfilter", "magfilter")]
@@ -655,7 +933,6 @@ class ModelInputs:
             self.stage = "vs"
             draw = self.texture_writers[name]
             vs, args = fx_entry(self.program, draw.vs)
-            target = self.program.globals[name]
             ratio = fx_annotation(target, "ViewPortRatio", self.program)
             if isinstance(ratio, (float, int)):
                 ratio = (ratio, ratio)
@@ -741,7 +1018,6 @@ class ModelInputs:
                                   "addressu", "addressv", "maxanisotropy"}
                     max_anisotropy = info.state("maxanisotropy", "1")
                     if ((not self.pass_context or not self.pass_context.screen)
-                            and self.scene.render.engine == "BLENDER_EEVEE"
                             and info.states.keys() <= mip_states
                             and max_anisotropy.isdecimal() and int(max_anisotropy) > 0):
                         from .sampling import sample_buffer_mips
@@ -751,7 +1027,7 @@ class ModelInputs:
                             self.warnings.add("Rendered buffer sampling approximates anisotropy through 4:1 and blends to Blender filtering above it.")
                     else:
                         filtered = self.backend.image_sample(image, "Linear", modes[address], u, v)
-                        self.warnings.add("The current engine or sampler states use Blender's rendered-buffer filtering.")
+                        self.warnings.add("This sampler uses Blender's rendered-buffer filtering.")
                     # Resolution changes use the live inline coordinates until reapply.
                     matches = [ex.B.cmp("==", ex.B.max(1.0, ex.B.unary("floor", size)), expected)
                                for size, expected in zip(viewport, view)]
@@ -794,11 +1070,18 @@ class ModelInputs:
                 values = [B.div(value, self.units) for value in values] + [1.0]
             if screen:
                 values = [x, y, 0.0, 1.0]
+        elif geometry and semantic in ("INDEX", "_INDEX"):
+            index = B.new("GeometryNodeInputIndex")
+            # Pixel varyings are captured on corners. Read the point index
+            # before adapting the field so shared corners see the same ID.
+            point = B.new("GeometryNodeFieldOnDomain")
+            point.data_type = "INT"
+            point.domain = "POINT"
+            B.links.new(index.outputs[0], point.inputs["Value"])
+            values = [MmeSock(point.outputs["Value"])]
+            self.warnings.add("Vertex IDs use evaluated mesh point order, which may differ from PMX order.")
         elif semantic and semantic.startswith("TEXCOORD") and semantic[8:].isdigit():
             index = int(semantic[8:])
-            if geometry and not self.vertex_fields:
-                # GN positions are point-domain values and Blender's model UVs are face-corner data.
-                raise FxUnsupported(f"Geometry profile cannot use face-corner UV input {semantic} for positions.")
             if index >= len(mesh.uv_layers):
                 raise FxUnsupported(f"Destination mesh has no UV layer for {semantic}.")
             uv = mesh.uv_layers[index]
@@ -820,7 +1103,7 @@ class ModelInputs:
                 scale = render.resolution_percentage / 100
                 values = [B.sub(value, .5 / (size * scale)) for value, size in
                           zip(values, (render.resolution_x, render.resolution_y))]
-        elif semantic == "COLOR0" and (not geometry or self.vertex_fields):
+        elif semantic == "COLOR0":
             color = mesh.color_attributes.active_color
             if color is None:
                 raise FxUnsupported("Destination mesh has no active color attribute for COLOR0.")
@@ -843,19 +1126,27 @@ class ModelInputs:
         return values
 
     def mesh_input(self, semantic, t):
+        if semantic == "TEXCOORD1" and getattr(self.program, "mmm_model", False) and t == ("f", (4,)):
+            uv = self.attribute(semantic) if len(self.obj.data.uv_layers) > 1 else [0.0, 0.0]
+            return FxValue(t, [*uv, 0.0, 0.0])
         try:
             values = self.attribute(semantic)
         except FxUnsupported as error:
             if not self.recover_position:
                 raise
             return self.unavailable_value(t, f"mesh {semantic}: {error}")
+        # Use the same homogeneous defaults as the accessory vertex reader.
+        if semantic == "NORMAL0" and t == ("f", (4,)) and len(values) == 3:
+            values = [*values, 0.0]
+        if semantic.startswith("TEXCOORD") and t in (("f", (3,)), ("f", (4,))) and len(values) == 2:
+            values = [*values, 0.0, 1.0]
         return self.as_input(semantic, t, values)
 
     @staticmethod
     def as_input(semantic, t, values):
         if not fx_is_numeric(t) or len(t[1]) > 1 or fx_count(t[1]) > len(values):
             raise FxUnsupported(f"Unsupported input width for {semantic}: {t}.")
-        return FxValue(("f", (len(values),)), values)
+        return FxValue(("f", () if len(values) == 1 else (len(values),)), values)
 
     def finish(self):
         if self.pass_context:
@@ -869,7 +1160,7 @@ class ModelInputs:
             raise FxUnsupported("The selected output depends on clip-space projection.")
         for key, semantic in self.unavailable.items():
             if key in self.backend.inputs:
-                if isinstance(semantic, SceneCameraRequired):
+                if isinstance(semantic, FxUnsupported):
                     raise semantic
                 raise FxUnsupported(f"Pixel varying {semantic} needs a supported pass-through vertex output.")
         for key, (default, help_text) in self.parameters.items():
@@ -897,7 +1188,7 @@ class ModelInputs:
                       for node_name, source in zip(surviving, sources)]
             controls.append((global_name, name, item, len(nodes), driven, t[0], t[1]))
             tree[CONTROL_REF + global_name] = target
-        tree[CONTROL_DATA] = json.dumps(controls)
+        store_controls(tree, controls)
         tree[CONTROL_ABSENT_MORPHS] = json.dumps(absent_morphs)
         tree["ninesync_fx_optional_controls"] = json.dumps(sorted(self.optional_controls))
         tree["ninesync_fx_units"] = self.units
@@ -915,12 +1206,36 @@ class ModelInputs:
                 wire(next(socket for socket in node.inputs if socket.identifier == identifier), source)
 
 
+class MaterialExec(FxExec):
+    def run_function(self, function, args, *, untouched_out=None):
+        if function.name == "GetWaterHeight" and self.env.analysis.material_entry and untouched_out is None:
+            from .ray_material import water_height
+            result = water_height(self, function, args)
+            if result is not None:
+                return result, {}
+        return super().run_function(function, args, untouched_out=untouched_out)
+
+    def call_node(self, node):
+        # A misplaced closing parenthesis in older material shaders gives
+        # pow one argument and saturate two. Only repair that paired error.
+        if node[1] == "saturate" and len(node[2]) == 2:
+            power, exponent = node[2]
+            if (power[:2] == ("call", "pow") and len(power[2]) == 1
+                    and "pow" not in self.program.functions and "saturate" not in self.program.functions):
+                self.env.warnings.add("Interpreted saturate(pow(x), y) as saturate(pow(x, y)).")
+                node = ("call", "saturate", [("call", "pow", [power[2][0], exponent])])
+        return super().call_node(node)
+
+
 def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
     program = analysis.program
     referenced = fx_vs_globals(program, [analysis.shader_pass], stages=("vs", "ps"))
     env.world_shading = any(g.name in referenced and fx_classify_global(g, program) == ("matrix", "WORLD", "", "camera")
                             for g in program.globals.values())
     vs, args = fx_entry(program, analysis.shader_pass.vs)
+    if (str(analysis.shader_pass.states.get("fillmode", "")).strip().lower() in ("point", "1")
+            and (vertex_tree is None or not vs)):
+        raise FxUnsupported("Point fill requires the material vertex interpolation stage.")
     if vertex_tree is not None and vs:
         from .vertex import VertexFields
         env.vertex_pipeline = VertexFields(vertex_tree, env, analysis, ModelInputs, prefix, vertex_slot)
@@ -940,9 +1255,19 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
     if analysis.local_position and not env.vertex_pipeline:
         env.warnings.add("The material destination leaves vertex positions to the model and its modifiers.")
     ps, args = fx_entry(program, analysis.shader_pass.ps)
-    ex = FxExec(program, B, env)
+    ex = MaterialExec(program, B, env)
+
+    back = None
+
+    def backfacing():
+        nonlocal back
+        if back is None:
+            back = MmeSock(B.new("ShaderNodeNewGeometry").outputs["Backfacing"])
+        return back
 
     def read(semantic, t):
+        if semantic == "VFACE" and t == ("f", ()):
+            return FxValue(t, [B.sub(1.0, B.mul(2.0, backfacing()))])
         if env.vertex_pipeline:
             return env.vertex_pipeline.read(ex, semantic, t)
         if vs is None:
@@ -966,18 +1291,55 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
             components.append(B.new_input(key, label=key))
         return FxValue(t, components)
 
+    if analysis.material_entry:
+        if analysis.material_entry.ret == "Material":
+            from .sdpbr_material import compile_material
+        elif analysis.material_entry.ret == "PS_OUT_MRT":
+            from .ikpolish_material import compile_material
+        else:
+            from .ray_material import compile_material
+        return compile_material(ex, analysis.material_entry, read)
     color_outputs = fx_run_entry(ex, ps, args, read)
     color = color_outputs.get("COLOR0")
     if not fx_is_numeric(getattr(color, "t", None)) or color.t[1] != (4,) or set(color_outputs) != {"COLOR0"}:
         raise FxUnsupported("The material profile requires a single float4 COLOR0 pixel output.")
     r, g, b, alpha = color.c
+    states = analysis.shader_pass.states
+    blended = transparent_pass(states) and not (env.pass_context and env.pass_context.screen)
+    additive = blended and str(states.get("destblend", "")).strip().lower() == "one"
+    if states and not (env.pass_context and env.pass_context.screen):
+        if str(states.get("alphatestenable", "")).lower() in ("true", "1"):
+            env.warnings.add("Material alpha represents the pass alpha test without a separate raster test.")
+        if str(states.get("alphablendenable", "")).lower() in ("false", "0"):
+            alpha = 1.0
+        if additive and str(states.get("srcblend", "")).strip().lower() == "one":
+            alpha = 1.0
     B.statement("Publish COLOR0")
+    if blended and env.vertex_pipeline and not env.pass_context:
+        env.vertex_pipeline.track_opacity(alpha)
     encoded = bool(env.mmd_shading or env.pass_context)
     if encoded and any(B.known(value) is not None for value in (r, g, b)):
         r, g, b = [decode_srgb(B, B.min(B.max(value, 0.0), 1.0)) for value in (r, g, b)]
         encoded = False
     alpha = B.mul(B.min(B.max(alpha, 0.0), 1.0), B.sub(1.0, ex.discard))
-    group = surface_group(type(B), encoded, decode_srgb)
+    vertex = env.vertex_pipeline
+    if vertex and hasattr(vertex.env, "clip_scale"):
+        scale = vertex.env.clip_scale
+        visible = vertex.value(ex, "clip_scale", scale, scale.t).c[0]
+        alpha = B.mul(alpha, B.cmp(">", visible, 0.0))
+        env.warnings.add("Nonpositive homogeneous clip scale is represented by transparent shading.")
+    if (states and not (env.pass_context and env.pass_context.screen)
+            and str(states.get("cullmode", "")).strip().lower() in ("ccw", "3")):
+        alpha = B.mul(alpha, B.sub(1.0, backfacing()))
+    if states and str(states.get("fillmode", "")).strip().lower() in ("wireframe", "2"):
+        wire = B.new("ShaderNodeWireframe")
+        wire.use_pixel_size = True
+        wire.inputs["Size"].default_value = 1.0
+        alpha = B.mul(alpha, MmeSock(wire.outputs[0]))
+        env.warnings.add("Wireframe uses one-pixel coverage on Blender's evaluated triangles.")
+    if blended:
+        env.warnings.add("Transparent pass uses Blender's blend ordering with depth writes disabled.")
+    group = surface_group(type(B), encoded, additive=additive)
     outputs = call(B, group, "Assemble FX surface", {"R": r, "G": g, "B": b, "Alpha": alpha})
     B.finish([("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")])
 
@@ -994,7 +1356,7 @@ def _geometry(B, env, analysis):
     outputs = fx_run_entry(ex, function, args, env.mesh_input)
     position = ex.local_position(outputs) if env.recover_position else outputs.get(analysis.local_position)
     if env.recover_position:
-        if is_passthrough(env, position) and not analysis.loops:
+        if is_passthrough(env, position) and not analysis.loops and ex.cull_mask is None:
             raise FxUnsupported("The selected vertex shader leaves mesh positions unchanged; use material conversion.")
         B.tree["ninesync_fx_recovered_position"] = True
     if not fx_is_numeric(getattr(position, "t", None)) or position.t[1] not in ((3,), (4,)):
@@ -1003,11 +1365,13 @@ def _geometry(B, env, analysis):
         raise FxUnsupported("A float4 local position requires a constant homogeneous W of 1.")
     if B.known(ex.discard) != 0.0:
         raise FxUnsupported("The geometry profile cannot transfer vertex discard.")
+    if analysis.shader_pass.ps:
+        env.warnings.add("Mesh deformation omits pixel shading and scene rendering.")
     if set(outputs) - {analysis.local_position, "POSITION0"}:
         env.warnings.add("Geometry conversion uses the position output only. Other VS varyings are omitted.")
     x, y, z = position.c[:3]
-    node = B.new("GeometryNodeSetPosition")
     mesh = B.new_input("Geometry", "NodeSocketGeometry", "Geometry")
+    node = B.new("GeometryNodeSetPosition")
     normal_nodes = [item for item in B.nodes if item.bl_idname == "GeometryNodeInputNormal"]
     capture = B.new("GeometryNodeCaptureAttribute")
     capture.domain = "CORNER"
@@ -1021,9 +1385,33 @@ def _geometry(B, env, analysis):
         for link in list(original.outputs[0].links):
             B.links.new(original_normal, link.to_socket)
     mesh = MmeSock(capture.outputs["Geometry"])
+    from .position import capture_cull, discard_culled, uses_corner_data
+    cull = ex.cull_mask if env.recover_position else None
+    if uses_corner_data(env, [x, y, z, cull]):
+        # Keep source IDs available to shaders that combine UVs and vertex IDs.
+        for semantic in ("INDEX", "_INDEX"):
+            if semantic in env.attributes:
+                source = env.attributes[semantic][0].socket
+                links = list(source.links)
+                ids = B.new("GeometryNodeCaptureAttribute")
+                ids.domain = "POINT"
+                ids.capture_items.new("INT", "Source index")
+                B.links.new(mesh.socket, ids.inputs["Geometry"])
+                B.links.new(source, ids.inputs["Source index"])
+                for link in links:
+                    B.links.new(ids.outputs["Source index"], link.to_socket)
+                mesh = MmeSock(ids.outputs["Geometry"])
+        split = B.new("GeometryNodeSplitEdges")
+        split.label = "Independent positions at UV seams"
+        B.links.new(mesh.socket, split.inputs["Mesh"])
+        mesh = MmeSock(split.outputs["Mesh"])
+        B.tree["ninesync_fx_split_corners"] = True
+        env.warnings.add("Corner-dependent deformation splits evaluated faces after skinning.")
     if analysis.loops:
         from .instances import duplicate
         mesh = duplicate(env, mesh)
+    if cull is not None:
+        mesh, mask = capture_cull(B, mesh, cull)
     B.links.new(mesh.socket, node.inputs["Geometry"])
     vector = B.vector_of([B.mul(value, env.units) for value in (x, z, y)], force=True)
     B.links.new(vector.socket, node.inputs["Position"])
@@ -1033,13 +1421,22 @@ def _geometry(B, env, analysis):
     B.links.new(node.outputs["Geometry"], restore.inputs["Mesh"])
     B.links.new(original_normal, restore.inputs["Custom Normal"])
     B.tree["ninesync_fx_preserved_corner_normals"] = True
-    B.finish([("Geometry", MmeSock(restore.outputs["Mesh"]), "NodeSocketGeometry")])
+    output = MmeSock(restore.outputs["Mesh"])
+    if cull is not None:
+        output = discard_culled(B, output, mask)
+    B.finish([("Geometry", output, "NodeSocketGeometry")])
 
 
 def compile_core(tree, target, analysis, obj, scene, material, image, bindings, units, light,
-                 vertex_tree=None, attribute_prefix=None, vertex_slot=0, pass_context=None, light_material=None):
+                 vertex_tree=None, attribute_prefix=None, vertex_slot=0, pass_context=None, light_material=None,
+                 toon_fallback=None):
     B = MmeGeoBackend(tree) if target == DEFORM else MmePsBackend(tree)
     B.compact_layout = True
+    if target == MATERIAL and analysis.hidden_surface:
+        transparent = B.new("ShaderNodeBsdfTransparent")
+        transparent.label = "Hidden object surface"
+        B.finish([("Surface", MmeSock(transparent.outputs[0]), "NodeSocketShader")])
+        return ("Empty MMD object and shadow techniques hide this material slot.",)
     B.vector_arithmetic = target != DEFORM
     # A staged rebuild must be discardable, including helpers emitted for projected outputs that are pruned.
     B.use_shared_groups = False
@@ -1047,7 +1444,29 @@ def compile_core(tree, target, analysis, obj, scene, material, image, bindings, 
     if target != DEFORM:
         B.resolved_math = resolved_math
     env = ModelInputs(analysis, B, obj, scene, material, image, bindings, units, light, pass_context)
+    if target != DEFORM and writes_stencil_only(analysis.shader_pass.states):
+        env.warnings.add("Standalone material omits stencil writes used by later passes.")
+    if target == MATERIAL and depth_disabled(analysis.shader_pass.states):
+        env.warnings.add("Blender uses normal depth ordering. Nearer geometry can hide this always-visible surface.")
+    elif target != DEFORM and strict_depth_test(analysis.shader_pass.states):
+        env.warnings.add("Blender resolves equal-depth surfaces using its own ordering. MME LESS rejects ties.")
+    if analysis.omitted_outline:
+        env.warnings.add(f"Model conversion omits the separate outline pass {analysis.omitted_outline!r}.")
+    if analysis.depth_redraw:
+        env.warnings.add(f"Combined {analysis.depth_redraw!r} with the surface. Blender uses normal depth ordering.")
+    if analysis.optional_shadow:
+        env.warnings.add("The object technique is empty. Using the two-sided object_ss material.")
+    if analysis.paper_surface:
+        env.warnings.add("Standalone paper front omits the separate backing panel and outline. "
+                         "Reprojected depth can change perspective interpolation.")
+    if analysis.omitted_hair_passes:
+        env.warnings.add("Standalone hair material omits renderer passes " + ", ".join(analysis.omitted_hair_passes) + ".")
+    if analysis.outside_shadow:
+        env.warnings.add("Using the material's authored lighting outside the shadow map for the entire surface.")
+    if getattr(analysis.program, "mmm_model", False):
+        env.warnings.add("MMM uses the evaluated mesh, fixed projection and one active MMD light.")
     env.light_material = light_material
+    env.toon_fallback = toon_fallback
     if target == DEFORM:
         if analysis.shader_pass.states:
             env.warnings.add("Vertex-only conversion omits object-pass raster states: " + ", ".join(sorted(analysis.shader_pass.states)) + ". Supply rendering through the effect specialist.")
@@ -1061,7 +1480,7 @@ def compile_core(tree, target, analysis, obj, scene, material, image, bindings, 
         env.warnings.update(env.vertex_pipeline.finish())
     selected_role = fx_technique_pass_type(analysis.technique, analysis.program)
     if selected_role == "object_ss":
-        env.warnings.add("Explicit object_ss inputs are converted without native self-shadow rendering.")
+        env.warnings.add("Converted object_ss material inputs without native self-shadow rendering.")
     extra_roles = {fx_technique_pass_type(technique, analysis.program)
                    for technique in analysis.program.techniques} - {selected_role}
     if extra_roles:

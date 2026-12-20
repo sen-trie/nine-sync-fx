@@ -3,6 +3,7 @@
 from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from hashlib import sha256
 import json
 
 import bpy
@@ -10,12 +11,15 @@ import bpy
 from ...common.constants import MME_KEY_PROP
 from ...common.log import log
 from ...fx.errors import FxUnsupported
-from .node_library import sealed
+from .node_library import _socket_value, sealed
+from . import interpolants, material_fallback, motion_inputs
 from .vertex import VERTEX_NODE, VERTEX_OWNER, slot_selector, stage
 
 ORIGINAL_STAGE = "ninesync_fx_original_stage"
 LAYOUT = "ninesync_fx_batch_slots"
 MISSING = "ninesync_fx_missing_slot"
+_SHARED_DRIVERS = "ninesync_fx_shared_vertex_drivers"
+_BATCH_STRUCTURE = "ninesync_fx_batch_signature"
 _pending = ContextVar("fx_vertex_edits", default=None)
 _ALLOWED = {
     "POSITION", "SEPXYZ", "MATH", "INPUT_NORMAL", "INPUT_ATTRIBUTE", "VALUE",
@@ -28,10 +32,71 @@ def driver_key(curve, target):
     driver = curve.driver
     var = driver.variables[0]
     t = var.targets[0]
-    points = tuple((tuple(p.co), tuple(p.handle_left), tuple(p.handle_right), p.interpolation,
+    points = tuple((tuple(p.co), tuple(p.handle_left), tuple(p.handle_right),
+                    p.handle_left_type, p.handle_right_type, p.interpolation,
                     p.easing, p.amplitude, p.back, p.period) for p in curve.keyframe_points)
-    return (target, points, curve.extrapolation, var.type, var.name, driver.expression, t.data_path,
+    return (target, points, curve.extrapolation, var.type, var.name, driver.expression, t.id_type, t.data_path,
             t.transform_type, t.transform_space, t.rotation_mode, t.bone_target)
+
+
+def _share_drivers(wrapper, parked):
+    """Keep one live copy of each repeated curve in the reversible source stage.
+
+    Blender evaluates even the drivers in the retained, disconnected trees.
+    Active writers have their own curves and are never used as backups.
+    """
+    sources = {}
+    aliases = []
+    removals = []
+    for member in wrapper[ORIGINAL_STAGE].nodes:
+        if member.name not in parked:
+            continue
+        tree = member.node_tree
+        if (not tree.animation_data or tree.library or tree.users > 2
+                or tree.get("ninesync_fx_controls", "[]") != "[]"):
+            continue
+        token = member[VERTEX_NODE]
+        for curve in tree.animation_data.drivers:
+            # _key has verified simple scalar drivers. Preserve artist curves
+            # and their handles even when the evaluated keys happen to match.
+            points = curve.keyframe_points
+            if (curve.lock or not curve.data_path.startswith("nodes[")
+                    or points and (len(points) != 2 or any(
+                        tuple(p.co) != (i, i) or p.interpolation != "BEZIER"
+                        or p.handle_left_type != "AUTO_CLAMPED" or p.handle_right_type != "AUTO_CLAMPED"
+                        for i, p in enumerate(points)))):
+                continue
+            target = curve.driver.variables[0].targets[0].id
+            key = driver_key(curve, target)
+            if key not in sources:
+                sources[key] = token, curve.data_path
+                continue
+            aliases.append((token, curve.data_path, *sources[key]))
+            removals.append((tree, curve))
+    if aliases:
+        wrapper[_SHARED_DRIVERS] = json.dumps(aliases, separators=(",", ":"))
+        for tree, curve in removals:
+            tree.animation_data.drivers.remove(curve)
+
+
+def _restore_drivers(wrapper):
+    if _SHARED_DRIVERS not in wrapper:
+        return
+    trees = {n[VERTEX_NODE]: n.node_tree for n in wrapper[ORIGINAL_STAGE].nodes if n.get(VERTEX_NODE)}
+    curves = {(token, d.data_path): d for token, t in trees.items() if t and t.animation_data
+              for d in t.animation_data.drivers}
+    pending = []
+    for token, path, owner, original in json.loads(wrapper[_SHARED_DRIVERS]):
+        if (token, path) in curves:
+            continue
+        curve = curves.get((owner, original))
+        if not curve or not trees.get(token):
+            raise FxUnsupported("Restore the shared vertex driver before editing the stage.")
+        pending.append((trees[token], path, curve))
+    for tree, path, curve in pending:
+        copied = tree.animation_data_create().drivers.from_existing(src_driver=curve)
+        copied.data_path = path
+    del wrapper[_SHARED_DRIVERS]
 
 
 def _key(tree):
@@ -47,7 +112,7 @@ def _key(tree):
     if animation and (animation.action or animation.nla_tracks):
         return None
     drivers = {}
-    alpha = None
+    per_slot = {}
     for curve in animation.drivers if animation else ():
         driver = curve.driver
         if (curve.mute or curve.modifiers or driver.type != "SCRIPTED" or driver.use_self
@@ -55,22 +120,30 @@ def _key(tree):
             return None
         var = driver.variables[0]
         t = var.targets[0]
-        if not t.id or var.type not in {"TRANSFORMS", "SINGLE_PROP"} or t.use_fallback_value:
+        # Only the generated scene camera inputs have a known fallback.
+        camera = t.data_path.startswith("camera.matrix_world[") and (
+            (var.type == "SINGLE_PROP" and t.id_type == "SCENE" and t.id is not None)
+            or (var.type == "CONTEXT_PROP" and t.context_property == "ACTIVE_SCENE"))
+        if t.use_fallback_value and (not camera or t.fallback_value != 0):
+            return None
+        if not camera and (not t.id or var.type not in {"TRANSFORMS", "SINGLE_PROP"}):
             return None
         target = t.id
         if t.id_type == "MATERIAL":
-            if (alpha or var.type != "SINGLE_PROP" or t.data_path != "mmd_material.alpha"
+            if (var.type != "SINGLE_PROP" or t.data_path not in motion_inputs._FIELDS
                     or driver.expression != var.name):
                 return None
-            alpha = (curve.data_path, curve)
+            per_slot[curve.data_path] = curve
             target = None
         drivers[curve.data_path] = driver_key(curve, target)
     nodes = list(tree.nodes)
     indices = {node: i for i, node in enumerate(nodes)}
     parts = []
-    alpha_index = None
+    fields = {}
     for node in nodes:
-        if node.type not in _ALLOWED or node.mute:
+        # Vertex-dependent light controls can be rebound on a single slot
+        # without rebuilding the material. Keep those original sockets live.
+        if node.type not in _ALLOWED or node.mute or node.get("ninesync_fx_live_light"):
             return None
         if node.type == "GROUP" and (not node.node_tree or not sealed(node.node_tree)
                                      or node.node_tree.animation_data):
@@ -93,10 +166,10 @@ def _key(tree):
                 continue
             path = socket.path_from_id("default_value")
             if path in drivers:
-                if alpha and path == alpha[0]:
+                if path in per_slot:
                     if node.type != "VALUE":
                         return None
-                    alpha_index = indices[node]
+                    fields[indices[node]] = per_slot[path]
                 values.append((socket.identifier, drivers.pop(path)))
             elif node != selector or socket != selector.inputs[1]:
                 value = socket.default_value
@@ -108,7 +181,13 @@ def _key(tree):
         return None
     links = tuple(sorted((indices[l.from_node], l.from_socket.identifier, indices[l.to_node],
                           l.to_socket.identifier) for l in tree.links))
-    return (tuple(parts), links, alpha_index), alpha and alpha[1]
+    # Only alpha has a corresponding socket in the affine shader path.
+    # Other PMX inputs stay on corners behind per-slot field switches.
+    if len(fields) == 1:
+        i, curve = next(iter(fields.items()))
+        if curve.driver.variables[0].targets[0].data_path == "mmd_material.alpha":
+            return (tuple(parts), links, i), curve
+    return (tuple(parts), links, tuple(fields) or None), fields or None
 
 
 def _switch(tree, index, kind, size, y):
@@ -141,8 +220,7 @@ def _channels(tree, key):
         # The generated normal output uses only the first four inputs.
         # The three view rows feed the optional sphere UV outputs.
         if (node.type == "GROUP" and node.node_tree and node.outputs[0].identifier == port
-                and node.node_tree.get(MME_KEY_PROP, "").startswith(
-                    "core:GeometryNodeTree:FX normal row transform (GN):r5:") and sealed(node.node_tree)):
+                and node.node_tree.get(MME_KEY_PROP, "").startswith(interpolants.NORMAL) and sealed(node.node_tree)):
             values = {s.identifier: values[s.identifier] for s in node.inputs[:4]}
         args = tuple((name, expression(*value) if (i, name) in linked else value)
                      for name, value in sorted(values.items()))
@@ -167,9 +245,9 @@ def _channels(tree, key):
     return result
 
 
-def _fuse(original, groups):
+def _fuse(original, groups, *, shader=False):
     """Use a superset writer when the only differences are omitted zero lanes."""
-    if len(groups) < 2:
+    if len(groups) < 2 or any(isinstance(key[-1], tuple) for key in groups):
         return {}
     layouts = {key: _channels(original.nodes[items[0][0]].node_tree, key)
                for key, items in groups.items()}
@@ -179,7 +257,7 @@ def _fuse(original, groups):
     full = layouts[leader]
     omitted = defaultdict(set)
     for key, layout in layouts.items():
-        if (full.keys() != layout.keys()
+        if (not layout.keys() <= full.keys() or (not shader and full.keys() != layout.keys())
                 or (leader[-1] is None) != (key[-1] is None)):
             return {}
         for name, row in layout.items():
@@ -198,7 +276,8 @@ def _fuse(original, groups):
 
 def _combine(tree, slots, alpha_index, omitted):
     selector = slot_selector(tree)
-    source = tree.nodes[alpha_index] if alpha_index is not None else None
+    channels = alpha_index if isinstance(alpha_index, tuple) else (() if alpha_index is None else (alpha_index,))
+    sources = [(i, tree.nodes[i]) for i in channels]
     index = selector.inputs[0].links[0].from_socket
     size = max(slots) + 1
     mask = _switch(tree, index, "BOOLEAN", size, selector.location.y)
@@ -228,15 +307,20 @@ def _combine(tree, slots, alpha_index, omitted):
             tree.links.new(masks[missing].outputs[0], switch.inputs["Switch"])
             tree.links.new(socket.links[0].from_socket, switch.inputs["False"])
             tree.links.new(switch.outputs[0], socket)
-    if source:
-        alpha = _switch(tree, index, "FLOAT", size, mask.location.y - 160 - size * 24)
-        alpha.label = "PMX alpha by material slot"
+    for row, (i, source) in enumerate(sources, 1):
+        curves = {slot: value[i] if isinstance(value, dict) else value for slot, value in slots.items()}
+        # _key already compared the expressions and paths. An identical ID
+        # means the copied source drives every slot without a field switch.
+        if len({c.driver.variables[0].targets[0].id for c in curves.values()}) == 1:
+            continue
+        field = _switch(tree, index, "FLOAT", size, mask.location.y - row * (180 + size * 24))
+        field.label = (source.label or "PMX alpha") + " by material slot"
         source.outputs[0].driver_remove("default_value")
-        for slot, curve in slots.items():
+        for slot, curve in curves.items():
             copied = tree.animation_data.drivers.from_existing(src_driver=curve)
-            copied.data_path = alpha.inputs[slot + 1].path_from_id("default_value")
+            copied.data_path = field.inputs[slot + 1].path_from_id("default_value")
         for link in list(source.outputs[0].links):
-            tree.links.new(alpha.outputs[0], link.to_socket)
+            tree.links.new(field.outputs[0], link.to_socket)
         tree.nodes.remove(source)
     _cache_normals(tree)
 
@@ -262,8 +346,13 @@ def _cache_normals(tree):
 
 
 def _layout(obj):
-    return json.dumps([s.material.get("ninesync_fx_token") if s.material else None
-                       for s in obj.material_slots])
+    # Moving a deforming modifier after the writer changes shader-space position.
+    # Keep the saved layout key on conflict-free meshes. Adding or removing
+    # a conflicting attribute must also invalidate the optimized writer.
+    layout_id = 5 if interpolants.shared_names_available(obj) else 6
+    return json.dumps([layout_id, interpolants.downstream(obj),
+                       [s.material.get("ninesync_fx_token") if s.material else None
+                        for s in obj.material_slots]])
 
 
 @contextmanager
@@ -280,6 +369,7 @@ def edits():
         _pending.reset(token)
         for obj in objects:
             refresh(obj)
+            material_fallback.sync(obj)
 
 
 def refresh(obj):
@@ -293,8 +383,11 @@ def refresh(obj):
 
 
 def prepare_edit(obj):
-    if any(m.type == "NODES" and m.node_group and m.node_group.get(ORIGINAL_STAGE) for m in obj.modifiers):
-        restore(stage(obj))
+    if any(m.type == "NODES" and m.node_group and m.node_group.get(VERTEX_OWNER) == obj for m in obj.modifiers):
+        modifier = stage(obj)
+        material_fallback.resume(obj, modifier.node_group)
+        restore(modifier)
+        _detach_obsolete(obj, modifier.node_group)
     if _pending.get() is not None:
         _pending.get().add(obj)
 
@@ -309,7 +402,7 @@ def sync_layout(obj):
         if wrapper.users != 1:
             continue
         if wrapper.get(ORIGINAL_STAGE):
-            if wrapper.get(LAYOUT) == _layout(obj):
+            if not wrapper.get("ninesync_fx_shader_preview") and wrapper.get(LAYOUT) == _layout(obj):
                 continue
             restore(mod)
             wrapper = mod.node_group
@@ -329,6 +422,61 @@ def sync_layout(obj):
     return changed
 
 
+def _remove_legacy_shader_inputs(wrapper):
+    """Uninstall the discarded shader experiment when opening its test saves."""
+    tag = "ninesync_fx_shader_preview"
+    trees, helpers = set(), set()
+    for member in wrapper.nodes:
+        core = member.get("ninesync_fx_preview_core")
+        if not core:
+            continue
+        for node in list(core.nodes):
+            if not node.get(tag):
+                continue
+            if node.type == "GROUP" and node.node_tree:
+                trees.add(node.node_tree)
+                for output in node.outputs:
+                    incoming = node.inputs[output.name].links
+                    if incoming:
+                        for link in list(output.links):
+                            core.links.new(incoming[0].from_socket, link.to_socket)
+            core.nodes.remove(node)
+    for tree in trees:
+        helpers.update(n.node_tree for n in tree.nodes if n.type == "GROUP"
+                       and n.node_tree and n.node_tree.get(tag))
+    for tree in [*trees, *helpers]:
+        if not tree.users:
+            bpy.data.node_groups.remove(tree)
+    obj = wrapper[VERTEX_OWNER]
+    for name in json.loads(wrapper.get("ninesync_fx_preview_attributes", "[]")):
+        if name.startswith("nsfx_preview_") and name in obj:
+            obj.driver_remove(f'["{name}"]')
+            del obj[name]
+
+
+def _structure(wrapper):
+    """Check the generated wrapper and its temporary children, ignoring animated values."""
+    trees = [wrapper] + [n.node_tree for n in wrapper.nodes if n.type == "GROUP" and n.node_tree
+                         and n.node_tree.get("ninesync_fx_combined")]
+    parts = []
+    for tree in trees:
+        animation = tree.animation_data
+        if animation and (animation.action or animation.nla_tracks):
+            return None
+        driven = {d.data_path for d in animation.drivers} if animation else set()
+        order = {node: i for i, node in enumerate(tree.nodes)}
+        parts.append([(n.bl_idname, n.mute, n.get(VERTEX_NODE), getattr(n, 'operation', None),
+                       getattr(n, 'data_type', None), getattr(n, 'domain', None)) for n in order])
+        parts.append([(i, s.identifier, _socket_value(s)) for n, i in order.items()
+                      for s in (n.outputs if n.type == "VALUE" else n.inputs)
+                      if (s.is_output or not s.is_linked) and hasattr(s, "default_value")
+                      and s.type in {"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "STRING"}
+                      and s.path_from_id("default_value") not in driven])
+        parts.append(sorted((order[l.from_node], l.from_socket.identifier, order[l.to_node],
+                             l.to_socket.identifier, l.is_muted) for l in tree.links))
+    return sha256(repr(parts).encode()).hexdigest()
+
+
 def restore(modifier):
     wrapper = modifier.node_group
     original = wrapper.get(ORIGINAL_STAGE)
@@ -336,6 +484,11 @@ def restore(modifier):
         return
     if wrapper.users != 1 or original.users != 1:
         raise FxUnsupported("Make the shared vertex stage independent before editing.")
+    if _BATCH_STRUCTURE in wrapper and wrapper[_BATCH_STRUCTURE] != _structure(wrapper):
+        raise FxUnsupported("The shared FX vertex graph has custom edits. Keep a copy and restore its wiring before rebuilding.")
+    if wrapper.get("ninesync_fx_shader_preview"):
+        _remove_legacy_shader_inputs(wrapper)
+    _restore_inputs(wrapper)
     children = {n.node_tree for n in wrapper.nodes if n.get(VERTEX_NODE) and n.node_tree
                 and n.node_tree.get("ninesync_fx_combined")}
     modifier.node_group = original
@@ -345,10 +498,103 @@ def restore(modifier):
             bpy.data.node_groups.remove(child)
 
 
+def _restore_inputs(wrapper):
+    _restore_drivers(wrapper)
+    shader = wrapper.get(interpolants.SHADER)
+    if shader:
+        del wrapper[interpolants.SHADER]
+        interpolants.restore(shader, wrapper[VERTEX_OWNER])
+
+
 def _bypass(wrapper, name):
     node = wrapper.nodes[name]
     wrapper.links.new(node.inputs[0].links[0].from_socket, node.outputs[0].links[0].to_socket)
     wrapper.nodes.remove(node)
+
+
+def _detach_obsolete(obj, original):
+    """Quarantine orphaned writers from saves that reused a deleted slot token.
+
+    Keep the old group, its wiring and its drivers available for inspection.
+    Never guess between two live bindings or silence a deformation/custom pass.
+    """
+    from .vertex import VERTEX_CORE, VERTEX_NAMESPACE
+
+    by_token = defaultdict(list)
+    for node in original.nodes:
+        if node.get(VERTEX_NODE):
+            by_token[node[VERTEX_NODE]].append(node)
+    if all(len(nodes) == 1 for nodes in by_token.values()):
+        return
+    if original.animation_data or original.library or any(l.is_muted or not l.is_valid for l in original.links):
+        return
+    # Require an ordinary, single linear generated chain.
+    chain = []
+    end = next((n for n in original.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output), None)
+    while end and end.type != "GROUP_INPUT":
+        if not end.inputs or not end.inputs[0].is_linked:
+            return
+        end = end.inputs[0].links[0].from_node
+        if end.type == "GROUP_INPUT":
+            break
+        if (not end.get(VERTEX_NODE) or end.type != "GROUP" or not end.node_tree
+                or len(end.inputs) != 1 or len(end.outputs) != 1 or end in chain):
+            return
+        chain.append(end)
+    if not end or len(chain) + 2 != len(original.nodes) or len(original.links) != len(chain) + 1:
+        return
+
+    def writes(tree):
+        if (not tree.get("ninesync_fx_vertex_map") or not slot_selector(tree)
+                or tree.get("ninesync_fx_vertex_deforms") or tree.get("ninesync_fx_instance_loops")):
+            return set()
+        names = set()
+        selector = slot_selector(tree)
+        for n in tree.nodes:
+            if n.mute or n.type not in _ALLOWED or n.type == "GROUP" and (not n.node_tree or not sealed(n.node_tree)):
+                return set()
+            if n.type == "INPUT_ATTRIBUTE" and (n.inputs["Name"].is_linked
+                    or n.inputs["Name"].default_value.startswith("nsfx_")):
+                return set()
+            if n.type == "STORE_NAMED_ATTRIBUTE":
+                name = n.inputs["Name"]
+                if (name.is_linked or not name.default_value.startswith("nsfx_")
+                        or n.domain != "CORNER" or n.data_type != "FLOAT_COLOR"
+                        or not n.inputs["Selection"].is_linked
+                        or n.inputs["Selection"].links[0].from_node != selector):
+                    return set()
+                names.add(name.default_value)
+        return names
+
+    for index, slot in enumerate(obj.material_slots):
+        mat = slot.material
+        if not mat or mat.get("ninesync_fx_owner") != obj or not mat.node_tree:
+            continue
+        token = mat.get("ninesync_fx_token")
+        nodes = by_token.get(token, ())
+        if len(nodes) != 2 or mat.users - int(mat.use_fake_user) != 1:
+            continue
+        cores = [n.node_tree for n in mat.node_tree.nodes if n.type == "GROUP" and n.node_tree
+                 and n.node_tree.get("ninesync_fx_token") == token]
+        if len(cores) != 1:
+            continue
+        live, stale = sorted(nodes, key=chain.index)
+        current, old = live.node_tree, stale.node_tree
+        if (cores[0].get(VERTEX_CORE) != current or live.mute or stale.mute or old.users != 1
+                or current == old or not old.get("ninesync_fx_source")
+                or any(old.get(k) != current.get(k) for k in (VERTEX_NAMESPACE, "ninesync_fx_source"))
+                or any(t.get("ninesync_fx_slot") != index or t.get("ninesync_fx_token") != token
+                       for t in (current, old))):
+            continue
+        attributes = writes(old)
+        if not attributes or not attributes <= writes(current):
+            continue
+        if any(not writes(n.node_tree) for n in chain[chain.index(live)+1:chain.index(stale)]):
+            continue
+        stale["ninesync_fx_retired_token"] = token
+        stale[VERTEX_NODE] = "retired:" + token
+        stale[MISSING] = True
+        stale.mute = True
 
 
 def optimize(obj):
@@ -356,8 +602,9 @@ def optimize(obj):
     if not modifier or modifier.node_group.get(ORIGINAL_STAGE):
         return 0
     original = modifier.node_group
+    _detach_obsolete(obj, original)
     original[LAYOUT] = _layout(obj)
-    groups = defaultdict(list)
+    segments = [defaultdict(list)]
     # Require a single unmodified chain with disjoint slots. No deformation,
     # geometry-dependent side effects or per-instance group parameters.
     if (len(original.nodes) < 3 or original.animation_data or len(original.nodes) != len(original.links) + 1
@@ -377,8 +624,7 @@ def optimize(obj):
         if output.mute and output.get(MISSING) and output.name not in detached:
             detached.add(output.name)
             continue
-        if (output.mute or not output.node_tree or output.node_tree.get("ninesync_fx_vertex_deforms")
-                or output.node_tree.get("ninesync_fx_instance_loops")):
+        if output.mute or not output.node_tree:
             return 0
         tree = output.node_tree
         slot = tree.get("ninesync_fx_slot", -1)
@@ -389,31 +635,58 @@ def optimize(obj):
         if (not mat or mat.get("ninesync_fx_owner") != obj or mat.get("ninesync_fx_token") != output[VERTEX_NODE]
                 or mat.users - int(mat.use_fake_user) != 1):
             return 0
-        result = _key(tree)
+        result = (None if tree.get("ninesync_fx_vertex_deforms") or tree.get("ninesync_fx_instance_loops")
+                  else _key(tree))
         if not result:
-            return 0
+            # A custom writer may observe earlier writes or change positions.
+            # Never move work across it, even for otherwise identical slots.
+            segments.append(defaultdict(list))
+            continue
         key, alpha = result
-        groups[key].append((output.name, slot, alpha))
+        segments[-1][key].append((output.name, slot, alpha))
     if not seen or len(seen) + len(detached) + 2 != len(original.nodes):
         return 0
-    omitted = _fuse(original, groups)
-    if len(groups) == len(seen):
+    plans = []
+    shader_plan = None
+    for groups in segments:
+        omitted = _fuse(original, groups)
+        plans.extend((key, members, omitted) for key, members in groups.items() if len(members) > 1)
+        if len(segments) == 1 and groups and not any(isinstance(k[-1], tuple) for k in groups):
+            candidates = groups.copy()
+            masks = _fuse(original, candidates, shader=True) if len(groups) > 1 else omitted
+            if len(candidates) == 1:
+                key, members = next(iter(candidates.items()))
+                shader_plan = key, members, masks
+    if not plans and not shader_plan:
         return 0
     wrapper = original.copy()
     copies = []
+    parked = set()
     try:
         wrapper[ORIGINAL_STAGE] = original
         wrapper[LAYOUT] = _layout(obj)
         for name in detached:
             _bypass(wrapper, name)
-        for key, members in groups.items():
-            if len(members) == 1:
-                continue
-            leader = wrapper.nodes[members[0][0]]
-            tree = leader.node_tree.copy()
+        if shader_plan:
+            key, members, masks = shader_plan
+            tree = wrapper.nodes[members[0][0]].node_tree.copy()
             copies.append(tree)
+            if interpolants.install(obj, wrapper, tree, members, masks):
+                plans = [shader_plan]
+            else:
+                bpy.data.node_groups.remove(copies.pop())
+                shader_plan = None
+        if not plans:
+            bpy.data.node_groups.remove(wrapper)
+            return 0
+        for key, members, omitted in plans:
+            leader = wrapper.nodes[members[0][0]]
+            if not shader_plan:
+                tree = leader.node_tree.copy()
+                copies.append(tree)
+                _combine(tree, {slot: alpha for _, slot, alpha in members}, key[-1], omitted)
             tree["ninesync_fx_combined"] = True
-            _combine(tree, {slot: alpha for _, slot, alpha in members}, key[-1], omitted)
+            parked.update(name for name, _, _ in members)
             leader.node_tree = tree
             leader.label = "Slots " + ", ".join(str(s) for _, s, _ in reversed(members))
             for name, _, _ in members[1:]:
@@ -424,10 +697,13 @@ def optimize(obj):
             node.width = 275
         output_node = next(n for n in wrapper.nodes if n.type == "GROUP_OUTPUT")
         output_node.location.x = len(ordered) * 320
+        _share_drivers(wrapper, parked)
+        wrapper[_BATCH_STRUCTURE] = _structure(wrapper)
         modifier.node_group = wrapper
     except Exception:
+        _restore_inputs(wrapper)
         bpy.data.node_groups.remove(wrapper)
         for tree in copies:
             bpy.data.node_groups.remove(tree)
         raise
-    return len(seen) - len(groups)
+    return max(1, len(parked) - len(plans))

@@ -25,6 +25,8 @@ from .images import batch_signatures, discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
 from .material_templates import MaterialTemplate, template_inputs
 from . import material_fallback, material_layout, material_scenes
+from .pixel_groups import share as share_pixel_math
+from .sampling import sampler_templates
 from .vertex_batch import ORIGINAL_STAGE, edits, prepare_edit, refresh, sync_layout
 from .node_library import discard_groups, owned_children
 from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction
@@ -376,12 +378,14 @@ def material_batch():
     """Retain temporary math helpers until all slots have finished compiling."""
     prior_groups = set(bpy.data.node_groups)
     token = batch_signatures.set({})
+    sampler_token = sampler_templates.set({})
     templates = {}
     try:
         with edits():
             yield templates
     finally:
         templates.clear()
+        sampler_templates.reset(sampler_token)
         batch_signatures.reset(token)
         discard_groups(set(bpy.data.node_groups) - prior_groups)
         discard_unused()
@@ -518,7 +522,13 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     if facts.loops and target == MATERIAL and not interpolation:
         raise FxUnsupported("Material instance loops require the vertex interpolation stage.")
     morphs = morph_signature(obj, original)
-    signature = digest([PROFILE, bpy.app.version, scene.camera.data.type if scene.camera else None,
+    # Mesh-only downstream modifiers need realized vertices.
+    allow_instances = (target == DEFORM and len(facts.loops) == 1
+                       and len(obj.data.vertices) * facts.loops[0][1] >= 1_000_000
+                       and not vertex_modifier and modifier_index in (None, len(obj.modifiers))
+                       and (existing is None or existing == obj.modifiers[-1]))
+    profile = (PROFILE, "translated-instances") if allow_instances else PROFILE
+    signature = digest([profile, bpy.app.version, scene.camera.data.type if scene.camera else None,
                         facts.signature, facts.technique.name, pass_type, flags, sphere_mode, source_images,
                         pass_context.signature if pass_context else None,
                         morphs, interpolation, tuple(image.size) if image else (),
@@ -591,7 +601,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             warnings = compile_core(core, target, facts, obj, scene, original, image, used_bindings, units, light,
                                     vertex_tree=vertex, attribute_prefix="nsfx_" + vertex[VERTEX_NAMESPACE] + "_" if vertex else None,
                                     vertex_slot=slot, pass_context=pass_context, light_material=light_material,
-                                    toon_fallback=toon_fallback)
+                                    toon_fallback=toon_fallback, allow_instances=allow_instances)
             if toon_fallback:
                 core["ninesync_fx_toon_fallback"] = toon_fallback
         if (vertex and not vertex.get("ninesync_fx_vertex_attributes")
@@ -645,6 +655,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             samplers = material_layout.prepare(core, original, image)
             if not template:
                 core[LIGHT_INPUTS] = " ".join(sorted(light_inputs(core, vertex)))
+                share_pixel_math(core)
             material_layout.layout(core)
         if vertex:
             if old_vertex:

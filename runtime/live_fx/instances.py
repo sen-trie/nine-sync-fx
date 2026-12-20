@@ -162,7 +162,38 @@ def instance_selection(env, mask):
     return mask
 
 
-def duplicate(env, geometry):
+def translation_offsets(env, position):
+    """Prove every axis is its input plus uniform or loop-only terms."""
+    B = env.backend
+    offsets = []
+    for value, source in zip(position, env.attribute("POSITION0")):
+        terms = []
+        while B.key(value) != B.key(source):
+            if not isinstance(value, MmeSock):
+                return None
+            node = value.socket.node
+            if (node.bl_idname != "ShaderNodeMath" or node.operation not in {"ADD", "SUBTRACT"}
+                    or node.use_clamp or not node.inputs[0].is_linked):
+                return None
+            rhs = node.inputs[1]
+            delta = rhs.default_value
+            if rhs.is_linked:
+                delta = MmeSock(rhs.links[0].from_socket)
+                try:
+                    instance_selection(env, delta)
+                except FxUnsupported:
+                    return None
+            terms.append((node.operation, delta))
+            value = MmeSock(node.inputs[0].links[0].from_socket)
+        result = 0.
+        for op, delta in reversed(terms):
+            result = B.add(result, delta) if op == "ADD" else B.sub(result, delta)
+        offsets.append(B.mul(result, env.units))
+    x, y, z = offsets
+    return B.vector_of((x, z, y), force=True)
+
+
+def duplicate(env, geometry, *, offsets=None):
     B = env.backend
     _variables, count, name = loop_fields(env)
     if count is None:
@@ -173,11 +204,21 @@ def duplicate(env, geometry):
         B.feed(points.inputs["Count"], count)
         index = B.new("GeometryNodeInputIndex")
         points_output = _store_index(B, points.outputs[0], name, index.outputs[0])
+    if offsets is not None:
+        move = B.new("GeometryNodeSetPosition")
+        move.label = "One translation per clone"
+        B.links.new(points_output, move.inputs["Geometry"])
+        B.links.new(offsets.socket, move.inputs["Position"])
+        points_output = move.outputs["Geometry"]
     instance = B.new("GeometryNodeInstanceOnPoints")
     if hasattr(env, "instance_selection"):
         B.feed(instance.inputs["Selection"], env.instance_selection)
     B.links.new(points_output, instance.inputs["Points"])
     B.links.new(geometry.socket, instance.inputs["Instance"])
+    if offsets is not None:
+        B.tree["ninesync_fx_instance_loops"] = True
+        env.warnings.add("Large translated clone sets remain instances. Realize them before mesh-only edits.")
+        return MmeSock(instance.outputs["Instances"])
     realize = B.new("GeometryNodeRealizeInstances")
     B.links.new(instance.outputs[0], realize.inputs[0])
     B.tree["ninesync_fx_instance_loops"] = True

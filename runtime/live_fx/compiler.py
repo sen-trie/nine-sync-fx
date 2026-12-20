@@ -1344,7 +1344,7 @@ def _material(B, env, analysis, vertex_tree=None, prefix=None, vertex_slot=0):
     B.finish([("Surface", MmeSock(outputs["Surface"]), "NodeSocketShader")])
 
 
-def _geometry(B, env, analysis):
+def _geometry(B, env, analysis, *, allow_instances=False):
     from .position import PositionExec, is_passthrough
 
     function, args = fx_entry(analysis.program, analysis.shader_pass.vs)
@@ -1371,6 +1371,13 @@ def _geometry(B, env, analysis):
         env.warnings.add("Geometry conversion uses the position output only. Other VS varyings are omitted.")
     x, y, z = position.c[:3]
     mesh = B.new_input("Geometry", "NodeSocketGeometry", "Geometry")
+    if allow_instances and env.recover_position and ex.cull_mask is None:
+        from .instances import duplicate, translation_offsets
+        offsets = translation_offsets(env, (x, y, z))
+        if offsets is not None:
+            output = duplicate(env, mesh, offsets=offsets)
+            B.finish([("Geometry", output, "NodeSocketGeometry")])
+            return
     node = B.new("GeometryNodeSetPosition")
     normal_nodes = [item for item in B.nodes if item.bl_idname == "GeometryNodeInputNormal"]
     capture = B.new("GeometryNodeCaptureAttribute")
@@ -1429,7 +1436,7 @@ def _geometry(B, env, analysis):
 
 def compile_core(tree, target, analysis, obj, scene, material, image, bindings, units, light,
                  vertex_tree=None, attribute_prefix=None, vertex_slot=0, pass_context=None, light_material=None,
-                 toon_fallback=None):
+                 toon_fallback=None, allow_instances=False):
     B = MmeGeoBackend(tree) if target == DEFORM else MmePsBackend(tree)
     B.compact_layout = True
     if target == MATERIAL and analysis.hidden_surface:
@@ -1470,7 +1477,7 @@ def compile_core(tree, target, analysis, obj, scene, material, image, bindings, 
     if target == DEFORM:
         if analysis.shader_pass.states:
             env.warnings.add("Vertex-only conversion omits object-pass raster states: " + ", ".join(sorted(analysis.shader_pass.states)) + ". Supply rendering through the effect specialist.")
-        _geometry(B, env, analysis)
+        _geometry(B, env, analysis, allow_instances=allow_instances)
         if env.projections.intersection(B.inputs):
             raise FxUnsupported("Assign a scene camera for camera-dependent deformation.")
     else:

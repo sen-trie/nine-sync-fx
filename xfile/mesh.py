@@ -80,7 +80,9 @@ def x_read_mesh(block, matrix, named_materials):
     pos += 1
     raw = d[pos : pos + count * 3]
     pos += count * 3
-    for k in range(count):
+    if matrix == X_IDENTITY and len(raw) == count * 3:
+        mesh.vertices = list(zip(raw[::3], raw[1::3], raw[2::3]))
+    for k in range(len(mesh.vertices), count):
         x, y, z = raw[k * 3 : k * 3 + 3]
         m = matrix
         mesh.vertices.append(
@@ -92,7 +94,14 @@ def x_read_mesh(block, matrix, named_materials):
         )
     face_count = int(d[pos])
     pos += 1
-    for _ in range(face_count):
+    # Text .x files often contain hundreds of thousands of triangles.
+    # Check every record boundary before using a fixed stride.
+    triangles = (face_count > 0 and len(d) >= pos + 4 * face_count
+                 and all(n == 3 for n in d[pos:pos + 4 * face_count:4]))
+    if triangles:
+        end = pos + 4 * face_count
+        mesh.faces = list(zip(*(map(int, d[pos + i:end:4]) for i in (1, 2, 3))))
+    for _ in range(len(mesh.faces), face_count):
         n = int(d[pos])
         pos += 1
         mesh.faces.append(tuple(int(v) for v in d[pos : pos + n]))
@@ -101,10 +110,15 @@ def x_read_mesh(block, matrix, named_materials):
         cd = child.data
         if child.kind == "MeshTextureCoords" and cd:
             n = int(cd[0])
-            mesh.uvs = [(cd[1 + k * 2], cd[2 + k * 2]) for k in range(n)]
+            if n > 0 and len(cd) >= 1 + n * 2:
+                mesh.uvs = list(zip(cd[1:1 + n * 2:2], cd[2:1 + n * 2:2]))
+            else:
+                mesh.uvs = [(cd[1 + k * 2], cd[2 + k * 2]) for k in range(n)]
         elif child.kind == "MeshMaterialList" and len(cd) >= 2:
             n_mat = int(cd[0])
             n_idx = int(cd[1])
+            if n_mat < 0 or n_mat - len(child.children) > 65536:
+                raise XError("invalid unassigned .x material count")
             indexes = [int(v) for v in cd[2 : 2 + n_idx]]
             if n_idx == 1 and face_count > 1:
                 indexes = indexes * face_count
@@ -123,7 +137,9 @@ def x_read_mesh(block, matrix, named_materials):
             count = int(cd[0])
             m = matrix
             listed = []
-            for k in range(count):
+            if m == X_IDENTITY and count > 0 and len(cd) >= 1 + count * 3:
+                listed = list(zip(*(cd[i:1 + count * 3:3] for i in (1, 2, 3))))
+            for k in range(len(listed), count):
                 nx, ny, nz = cd[1 + k * 3 : 4 + k * 3]
                 listed.append(
                     (
@@ -136,6 +152,10 @@ def x_read_mesh(block, matrix, named_materials):
             if pos < len(cd):
                 face_count_n = int(cd[pos])
                 pos += 1
+                if (triangles and face_count_n == face_count
+                        and cd[pos:pos + 4 * face_count] == d[end - 4 * face_count:end]):
+                    mesh.normals = {v: listed[v] for face in mesh.faces for v in face if 0 <= v < count}
+                    continue
                 for index in range(face_count_n):
                     if pos >= len(cd):
                         break

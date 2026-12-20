@@ -51,7 +51,9 @@ def mme_resolve_controls(program, project, settings, acc, root):
             desc = {"kind": "self", "item": item}
         elif lower.endswith((".x", ".vac")):
             other = accessories.get(lower)
-            if other is not None and collection is not None:
+            if other is not None and other is acc:
+                desc = {"kind": "self", "item": item}
+            elif other is not None and collection is not None:
                 other_root = find_accessory_root(collection, accessory_key(other))
                 if other_root is not None and other_root != root:
                     desc = {"kind": "object", "object": other_root.name, "item": item}

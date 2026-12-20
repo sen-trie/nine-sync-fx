@@ -3,6 +3,7 @@ import numpy as np
 import os
 
 from ..common.constants import MME_IMAGE_PREFIX
+from ..fx.dds import load_float_dds
 from ..fx.errors import FxError
 from ..fx.semantics import (
     fx_is_render_target,
@@ -33,11 +34,24 @@ def mme_effect_image(path):
     for image in bpy.data.images:
         if image.get("mme_path") == norm:
             return image
-    image = bpy.data.images.load(path, check_existing=False)
+    decoded = load_float_dds(path) if norm.endswith(".dds") else None
+    if decoded is None:
+        image = bpy.data.images.load(path, check_existing=False)
+        if not all(image.size):
+            bpy.data.images.remove(image)
+            raise FxError(f"Cannot decode effect texture: {path}")
+    else:
+        image = bpy.data.images.new(os.path.basename(path), decoded.width, decoded.height,
+                                    alpha=True, float_buffer=True)
     image.name = MME_IMAGE_PREFIX + os.path.basename(path)
     image["mme_path"] = norm
     image.colorspace_settings.name = "Non-Color"
     image.alpha_mode = "CHANNEL_PACKED"
+    if decoded is not None:
+        image.pixels.foreach_set(decoded.pixels[::-1].flatten())
+        image.update()
+        image.file_format = "OPEN_EXR"
+        image.pack()
     return image
 
 

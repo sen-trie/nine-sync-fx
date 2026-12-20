@@ -6,7 +6,7 @@ import os
 from ...common.constants import MME_CORE_VERSION
 from ...common.digest import file_digest
 from ...common.log import log
-from ...xfile.cache import parse_x_bytes
+from ...xfile.cache import X_EFFECT_MODES, parse_x_bytes
 from ...xfile.geometry import x_effect_geometry
 from ...xfile.model import XMaterial
 from .cache_store import (
@@ -27,7 +27,7 @@ def mme_geometry_cache_file(x_path):
 
 # Merged effect geometry for an .x file, from the on-disk cache when present. Parsing and merging a large .x
 # is slow and every session repeats it.
-# Returns ('txt', geometry) or (mode, None) for binary files.
+# Returns the original format and the geometry, or None for an unsupported format.
 def mme_x_effect_geometry(x_path):
     folder, cache = mme_geometry_cache_file(x_path)
     if os.path.isfile(cache):
@@ -43,7 +43,8 @@ def mme_x_effect_geometry(x_path):
                 materials = [XMaterial(**m) for m in json.loads(str(data["materials"]))]
                 mme_cache_touch(cache)
                 mme_cache_count("x", True)
-                return "txt", (
+                mode = str(data["mode"]) if "mode" in data else "txt"
+                return mode, (
                     data["positions"].copy(),
                     data["normals"].copy(),
                     data["uvs"].copy(),
@@ -56,7 +57,7 @@ def mme_x_effect_geometry(x_path):
     mme_cache_count("x", False)
     with open(x_path, "rb") as handle:
         xscene = parse_x_bytes(handle.read())
-    if xscene.mode != "txt":
+    if xscene.mode not in X_EFFECT_MODES:
         return xscene.mode, None
     geometry = x_effect_geometry(xscene)
     positions, normals, uvs, faces, face_subsets, materials = geometry
@@ -64,6 +65,7 @@ def mme_x_effect_geometry(x_path):
         os.makedirs(folder, exist_ok=True)
         np.savez(
             cache,
+            mode=xscene.mode,
             positions=positions,
             normals=normals,
             uvs=uvs,
@@ -75,4 +77,4 @@ def mme_x_effect_geometry(x_path):
         mme_cache_trim()
     except OSError as error:
         log.debug("geometry cache %s not written: %s", cache, error)
-    return "txt", geometry
+    return xscene.mode, geometry

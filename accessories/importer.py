@@ -46,6 +46,7 @@ from ..runtime.visibility import (
     mme_restore_visibility,
 )
 from ..xfile.cache import (
+    X_EFFECT_MODES,
     parse_x_bytes,
     x_header_mode,
 )
@@ -178,7 +179,7 @@ def import_accessory_steps(scene, collection, project, settings, acc, entry, uni
 
         mode = x_header_mode(raw)
         folder = os.path.dirname(path)
-        incremental = bool(old_passes) and bool(fx_path) and mode == "txt"
+        incremental = bool(old_passes) and bool(fx_path) and mode in X_EFFECT_MODES
         captured = mme_capture_visibility(root) if root.children else None
         if incremental:
             kept_children = set(old_passes.values())
@@ -190,9 +191,9 @@ def import_accessory_steps(scene, collection, project, settings, acc, entry, uni
         children = None
         built = {}
         untouched = set()
-        if fx_path and mode != "txt":
+        if fx_path and mode not in X_EFFECT_MODES:
             log.warning(
-                "accessory '%s': effects need a text .x file; %s is %s, so it is imported without its effect",
+                "accessory '%s': unsupported effect mesh %s (%s), importing without its effect",
                 acc.name,
                 os.path.basename(path),
                 mode,

@@ -1,5 +1,5 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from harness_fx import FIX, bpy, mb
 import json, shutil, types
 import tempfile
 from ninesync_fx.accessories.keying import accessory_record, record_keys
@@ -119,3 +119,5 @@ plain_root = sync([key(0)], name="glow.x", additive=False)
 plain_mat = next(c for c in plain_root.children if c.type == "MESH").data.materials[0]
 check("F4: turning additive off rebuilds a normal material", not any(n.type == "ADD_SHADER" for n in plain_mat.node_tree.nodes))
 print("FAILED: %s" % (", ".join(failed) if failed else "none"))
+if failed:
+    raise AssertionError(failed)

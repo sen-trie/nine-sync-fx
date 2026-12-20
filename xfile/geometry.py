@@ -18,14 +18,25 @@ def merge_x_meshes(xscene):
         vertex_offset = len(vertices)
         material_offset = len(materials)
         vertices.extend(mesh.vertices)
-        for k in range(len(mesh.vertices)):
-            uvs.append(mesh.uvs[k] if k < len(mesh.uvs) else (0.0, 0.0))
-            colors.append(mesh.colors.get(k, (1.0, 1.0, 1.0, 1.0)))
+        size = len(mesh.vertices)
+        uvs.extend(mesh.uvs[:size])
+        uvs.extend([(0.0, 0.0)] * (size - len(mesh.uvs)))
+        white = (1.0, 1.0, 1.0, 1.0)
+        if mesh.colors:
+            colors.extend(mesh.colors.get(k, white) for k in range(size))
+        else:
+            colors.extend([white] * size)
         has_colors = has_colors or bool(mesh.colors)
         local_materials = list(mesh.materials) or [UNASSIGNED_X_MATERIAL]
         materials.extend(local_materials)
-        for index, face in enumerate(mesh.faces):
-            faces.append(tuple(v + vertex_offset for v in face))
+        if vertex_offset:
+            faces.extend(tuple(v + vertex_offset for v in face) for face in mesh.faces)
+        else:
+            faces.extend(mesh.faces)
+        if len(local_materials) == 1:
+            face_materials.extend([material_offset] * len(mesh.faces))
+            continue
+        for index in range(len(mesh.faces)):
             local = (
                 mesh.face_materials[index] if index < len(mesh.face_materials) else 0
             )

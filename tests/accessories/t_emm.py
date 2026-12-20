@@ -1,5 +1,6 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tempfile
+from harness_fx import FIX, bpy, mb
 import shutil, types
 
 failed = []
@@ -141,3 +142,5 @@ check("sync: both imported", done["imported"] == 2 and off is not None and on is
 check("sync: 'none' accessory built no effect", not mb.mme_effect_passes(off) and not off.get("mme_fx"))
 check("sync: assigned accessory built its effect", len(mb.mme_effect_passes(on)) > 0)
 print("FAILED: %s" % (", ".join(failed) if failed else "none"))
+if failed:
+    raise AssertionError(failed)

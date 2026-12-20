@@ -1,5 +1,5 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from harness_fx import FIX, bpy, mb
 import shutil, tempfile
 
 failed = []
@@ -86,3 +86,5 @@ shutil.copyfile(os.path.join(FIX, "Synth", "synth.fx"), os.path.join(moved, "fx"
 check("restoring the file clears the report", not mb.mme_missing_files(auto))
 shutil.rmtree(work, ignore_errors=True)
 print("FAILED:", failed or "none")
+if failed:
+    raise AssertionError(failed)

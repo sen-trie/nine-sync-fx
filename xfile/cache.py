@@ -1,23 +1,28 @@
 import hashlib
 
+from .binary import x_binary_tokens, x_uncompress
 from .mesh import (
     X_IDENTITY,
     x_collect_materials,
     x_walk,
 )
 from .model import (
+    XBlock,
     XError,
     XScene,
 )
 from .parser import (
     UNSUPPORTED_BLOCKS,
+    x_parse_body,
     x_parse_tree,
 )
 from .tokenizer import x_decode
 
 
-# Reads the format word of the 16-byte header (txt, bin, tzip, bzip). Only 'txt' is parsed; the importer falls
-# back to the .x add-on for the rest.
+X_EFFECT_MODES = ("txt", "bin", "tzip", "bzip")
+
+
+# Retain the original format for callers that choose a separate static mesh importer.
 def x_header_mode(raw):
     if len(raw) < 16 or raw[:4] != b"xof ":
         raise XError("not a DirectX .x file")
@@ -45,12 +50,19 @@ def parse_x_bytes(raw):
 def parse_x_uncached(raw):
     scene = XScene()
     scene.mode = x_header_mode(raw)
-    if scene.mode != "txt":
+    if scene.mode not in X_EFFECT_MODES:
         return scene
-    body = x_decode(raw[16:])
-    root = x_parse_tree(body)
+    body = x_uncompress(raw) if scene.mode in ("tzip", "bzip") else raw[16:]
+    if scene.mode in ("bin", "bzip"):
+        root = XBlock("root", "")
+        x_parse_body(x_binary_tokens(body, raw[12:16]), 0, root)
+    else:
+        root = x_parse_tree(x_decode(body))
     named = x_collect_materials(root)
-    x_walk(root, list(X_IDENTITY), scene, named)
+    try:
+        x_walk(root, list(X_IDENTITY), scene, named)
+    except (IndexError, ValueError, OverflowError, TypeError) as error:
+        raise XError("invalid .x mesh data") from error
     for block in root.children:
         if block.kind in UNSUPPORTED_BLOCKS:
             note = "%s ignored (skinned/animated .x is not supported)" % block.kind

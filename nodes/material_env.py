@@ -1,5 +1,9 @@
 from ..common.constants import MME_TR_UNIFORM, MME_UNIFORM_PREFIX
+from ..fx.annotations import fx_annotation
+from ..fx.errors import FxUnsupported
+from ..fx.textures import fx_find_file
 from ..fx.semantics import (
+    fx_sampler_texture_global,
     FX_ACCESSORY_TR,
     fx_classify_global,
     fx_source_is_runtime,
@@ -58,7 +62,35 @@ class MmeNodeEnv:
         return ex.convert(FxValue(("f", dims), comps), t)
 
     def sample(self, ex, info, u, v, lod):
+        texture = fx_sampler_texture_global(self.program, info)
+        if texture and texture.semantic == "ANIMATEDTEXTURE":
+            return self.animated_sample(ex, info, texture, u, v, lod)
         return mme_node_sample(self, ex, info, u, v)
+
+    def animated_sample(self, ex, info, texture, u, v, lod):
+        from ..runtime.live_fx.animated_texture import frame_atlas, timed_uv
+
+        def annotation(name, default=None):
+            return fx_annotation(texture, name, self.program, default)
+
+        seek = self.program.globals.get(annotation("SeekVariable"))
+        if not seek or seek.semantic != "TIME" or seek.type != "float":
+            raise FxUnsupported("Animated accessory texture requires a scalar TIME seek variable.")
+        modes = {info.state(k, "WRAP") for k in ("addressu", "addressv")}
+        if modes not in ({"CLAMP"}, {"WRAP"}) or lod is not None:
+            raise FxUnsupported("Animated texture requires matching wrap or clamp without explicit LOD.")
+        name = annotation("ResourceName")
+        path = fx_find_file(self.program.folder, name) if isinstance(name, str) and name else None
+        if not path:
+            raise FxUnsupported(f"Missing animated texture {texture.name!r}.")
+        wrap = "WRAP" in modes
+        image = frame_atlas(path, wrap=wrap, color=True)
+        B = ex.B
+        if wrap:
+            u, v = (B.sub(c, B.unary("floor", c)) for c in (u, v))
+        time = self.global_value(ex, seek).c[0]
+        u, v, _ = timed_uv(B, image, u, v, time, float(annotation("Speed", 1.)), float(annotation("Offset", 0.)))
+        return B.image_sample(image, "Closest" if info.point() else "Linear", "EXTEND", u, v)
 
 
 # Pixel-shader inputs: vertex-shader outputs come in as attributes written by the geometry tree; VFACE is

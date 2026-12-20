@@ -1,7 +1,7 @@
 from typing import NamedTuple, Tuple
 
 
-# Generic block from the text format: type name, optional name, flat list of numbers/strings and child blocks.
+# Generic .x block: type name, optional name, flat list of numbers/strings and child blocks.
 class XBlock:
     __slots__ = ("kind", "name", "data", "children")
 

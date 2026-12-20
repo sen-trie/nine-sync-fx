@@ -1,6 +1,7 @@
 import ntpath
 import os
 import re
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
@@ -412,6 +413,46 @@ class FxTextureStore:
     def resource_name(self, g):
         return self._resource_binding(g)[1]
 
+    def shared_cube_path(self, g):
+        """Find a static shared cube declared by a named accessory in the same package."""
+        from .loader import fx_parse_file
+
+        if (g.type.casefold() != "texturecube" or "shared" not in g.quals or g.semantic
+                or self.resource_name(g) is not None):
+            return None
+        controls = set()
+        for item in self.program.globals.values():
+            if item.semantic == "CONTROLOBJECT":
+                name = fx_annotation(item, "Name", self.program)
+                if isinstance(name, str) and ntpath.basename(name) == name and name.lower().endswith(".x"):
+                    controls.add(name)
+        matches = set()
+        folder = Path(self.program.folder).resolve()
+        for name in controls:
+            accessory = folder / name
+            provider = accessory.with_suffix(".fx")
+            if not accessory.is_file() or not provider.is_file() or provider.resolve().parent != folder:
+                continue
+            try:
+                program = fx_parse_file(str(provider))
+            except (FxError, OSError):
+                return None
+            cube = program.globals.get(g.name)
+            if (cube is None or cube.semantic or "shared" not in cube.quals
+                    or cube.type.casefold() != "texturecube"):
+                continue
+            resource = fx_resource_name(cube, program)
+            if not resource:
+                continue
+            filename = PureWindowsPath(resource)
+            if filename.anchor or ".." in filename.parts or filename.suffix.casefold() != ".dds":
+                return None
+            path = provider.parent.joinpath(*filename.parts)
+            if not path.is_file() or not path.resolve().is_relative_to(folder):
+                return None
+            matches.add(path)
+        return str(matches.pop()) if len(matches) == 1 else None
+
     def _resource_binding(self, g):
         resource = fx_resource_name(g, self.program)
         if resource is None and g is not None and 'shared' in g.quals and not g.semantic:
@@ -431,6 +472,25 @@ class FxTextureStore:
                     raise
                 self.images[path] = None
         return self.images[path]
+
+
+def _relocated_texture(folder, name):
+    """Recover a stale drive-qualified ResourceName from a bundled texture folder."""
+    source = PureWindowsPath(name)
+    if (not source.is_absolute() or len(source.drive) != 2 or len(source.parts) < 3
+            or ".." in source.parts or any(":" in part for part in source.parts[1:])):
+        return None
+    # Packages often ship a texture directory beside the FX or beside its
+    # shader directory. Never guess by basename, extension or directory order.
+    base = Path(folder)
+    matches = set()
+    for root in (base, base.parent):
+        candidate = root.joinpath(*source.parts[-2:])
+        if candidate.is_file() and candidate.resolve().is_relative_to(root.resolve()):
+            matches.add(candidate)
+    if len(matches) == 1:
+        return str(matches.pop())
+    return None
 
 
 # Case-insensitive lookup, then a match ignoring the extension (effects often name a different image format
@@ -453,6 +513,8 @@ def fx_find_file(folder, name):
         for entry in entries:
             if os.path.splitext(entry)[0].lower() == stem:
                 return os.path.join(parent, entry)
+    if ntpath.splitdrive(name)[0]:
+        return _relocated_texture(folder, name)
     return None
 
 

@@ -1,5 +1,6 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import bpy
+from harness_fx import library_folder, pkg
 import types
 
 mesh_mod = sys.modules[pkg.__name__ + ".accessories.mesh"]
@@ -13,7 +14,7 @@ for nested in (False, True):
         assert mme_progress_begin(bpy.context, "Outer import", 2)
     owner = _mme_state.get("progress")
     try:
-        import_plain_accessory(bpy.context, os.path.join(FIX, "missing_file.x"), 1.0)
+        import_plain_accessory(bpy.context, os.path.join(library_folder, "missing_file.x"), 1.0)
         raise AssertionError("A missing accessory must fail")
     except FileNotFoundError:
         assert _mme_state.get("progress") is owner
@@ -59,7 +60,7 @@ if fn is not None:
 assert [c[0] for c in calls] == ["bundled"]
 assert mesh_mod.x_importer_available()
 
-target = os.path.join(FIX, "Synth", "synth.x")
+target = os.path.join(library_folder, "mock-import.x")
 calls.clear()
 mesh_mod.import_x_with_addon(target)
 label, path, options = calls[0]
@@ -88,3 +89,22 @@ assert (len(bpy.data.objects), len(bpy.data.collections)) == (objects_before, co
 drop(addon_key, addon_key + ".importer")
 mesh_mod.loaded_addon_names = real_names
 assert mesh_mod.x_importer_function() is None and mesh_mod.x_importer_operator() is None
+
+
+# The fixed-stride reader must preserve corner normals, especially when
+# the normal indices differ from the face indices or a polygon is mixed in.
+reader = sys.modules[pkg.__name__ + ".xfile.mesh"]
+vectors = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.]
+triangles = [3, 0, 1, 2, 3, 1, 2, 3]
+normals = types.SimpleNamespace(kind="MeshNormals", data=[4, *vectors, 2, *triangles])
+block = types.SimpleNamespace(data=[4, *vectors, 2, *triangles], children=[normals])
+mesh = reader.x_read_mesh(block, reader.X_IDENTITY, {})
+assert mesh.faces == [(0, 1, 2), (1, 2, 3)]
+assert mesh.normals == dict(enumerate(mesh.vertices))
+normals.data[-1] = 0
+assert reader.x_read_mesh(block, reader.X_IDENTITY, {}).normals[3] == mesh.vertices[0]
+block.data[-4:] = [4, 0, 1, 2, 3]
+translated = list(reader.X_IDENTITY)
+translated[12] = 3.
+mixed = reader.x_read_mesh(block, translated, {})
+assert mixed.faces == [(0, 1, 2), (0, 1, 2, 3)] and mixed.vertices[0] == (3., 0., 0.)

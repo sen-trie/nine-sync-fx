@@ -245,10 +245,15 @@ def buffer_mip_atlas(image):
     return atlas, rows
 
 
-def views_current(trees, scene=None):
+def views_current(trees, scene=None, *, samplers=None):
     signatures = {}
-    for tree in mme_group_closure(trees):
+    groups = mme_group_closure(trees)
+    if samplers:
+        groups.add(samplers)
+    for tree in groups:
         for node in tree.nodes:
+            if tree == samplers and not node.get("ninesync_fx_sampler"):
+                continue
             image = node.image if node.type == "TEX_IMAGE" else (
                 node.inputs["Image"].default_value if node.bl_idname == "GeometryNodeImageTexture" else None)
             if image and BUFFER_SOURCE in image:

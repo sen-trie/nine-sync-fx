@@ -20,22 +20,26 @@ def load_dds_volume(path):
         pf_size, pf_flags, _, bits, r, g, b, a = struct.unpack_from('<8I', header, 76)
         if (size, pf_size) != (124, 32) or min(width, height, depth) < 1:
             raise FxUnsupported(f'Invalid DDS volume header in {path.name!r}.')
-        if (pf_flags & 0x44 != 0x40 or bits != 32 or (r, g, b) != (0xff0000, 0xff00, 0xff)
+        luminance = (pf_flags, bits, r, g, b, a) == (0x20000, 8, 0xff, 0, 0, 0)
+        if not luminance and (pf_flags & 0x44 != 0x40 or bits != 32 or (r, g, b) != (0xff0000, 0xff00, 0xff)
                 or a not in (0, 0xff000000)):
             raise FxUnsupported(f'Unsupported DDS volume pixel format in {path.name!r}.')
         count = (count or 1) if flags & 0x20000 else 1
-        if count > max(width, height, depth).bit_length() or (flags & 8 and pitch != width * 4):
+        stride = bits // 8
+        if count > max(width, height, depth).bit_length() or (flags & 8 and pitch != width * stride):
             raise FxUnsupported(f'Unsupported DDS volume layout in {path.name!r}.')
         levels = []
         remaining = path.stat().st_size - len(header)
         for _ in range(count):
-            length = width * height * depth * 4
+            length = width * height * depth * stride
             if length > remaining:
                 raise FxUnsupported(f'Truncated DDS volume {path.name!r}.')
             data = stream.read(length)
             if len(data) != length:
                 raise FxUnsupported(f'Truncated DDS volume {path.name!r}.')
-            levels.append(np.frombuffer(data, dtype=np.uint8).reshape(depth, height, width, 4))
+            pixels = np.frombuffer(data, dtype=np.uint8).reshape(depth, height, width, stride)
+            # L8 replicates luminance into RGB. Both readers supply opaque alpha.
+            levels.append(np.broadcast_to(pixels, (depth, height, width, 4)) if luminance else pixels)
             remaining -= length
             width, height, depth = (max(1, edge // 2) for edge in (width, height, depth))
     return FxVolume(path.name, levels, bool(pf_flags & 1 and a))

@@ -1,13 +1,19 @@
-import importlib.util, sys, os, time, json, logging
-import bpy, numpy as np
+import logging
+import sys
+import tempfile
+
+import bpy
+import numpy as np
+
 import paths
+
 pkg = paths.prepare()
-FIX = paths.FIXTURES
+FIX = str(paths.FIXTURES)
+
+
 def package_modules():
     prefix = pkg.__name__ + "."
     return [m for n, m in list(sys.modules.items()) if n.startswith(prefix) and m is not None and not n.endswith(".i18n.translations")] + [pkg]
-
-
 
 
 class Proxy:
@@ -29,15 +35,20 @@ class Proxy:
 
 mb = Proxy()
 logging.basicConfig(level=logging.INFO, format="%(message)s")
-import tempfile
-_library_folder = tempfile.mkdtemp(prefix="ninesync_user_")
-mb.mme_user_folder = lambda: _library_folder
+_work = tempfile.TemporaryDirectory(prefix="ninesync_user_")
+library_folder = _work.name
+mb.mme_user_folder = lambda: library_folder
 mb.register()
-bpy.context.scene.cycles.transparent_max_bounces = 128
+
 
 class Key:
     def __init__(self, frame, opacity=1.0, scale=1.0):
-        self.frame = frame; self.opacity = opacity; self.scale = scale; self.visible = True
+        self.frame = frame
+        self.opacity = opacity
+        self.scale = scale
+        self.visible = True
+
+
 def setup_scene():
     scene = bpy.context.scene
     for o in list(bpy.data.objects):
@@ -59,6 +70,7 @@ def setup_scene():
     root.location = (0.5, 0.2, 0.0)
     root.scale = (1.0, 1.0, 1.0)
     return scene, col, root, cam
+
 
 def key_tr(root, frames_values):
     for f, v in frames_values:

@@ -59,6 +59,8 @@ def _is_constant_exponent(node):
 
 
 def fx_i_pow(ex, nodes):
+    if len(nodes) != 2:
+        raise FxUnsupported(f"pow requires a base and exponent, got {len(nodes)} arguments.")
     a, b = fx_args(ex, nodes)
     power = ex.B.pow
     pixel_power = getattr(ex.B, "pixel_pow", None)
@@ -145,6 +147,39 @@ def fx_i_cross(ex, nodes):
 
 def fx_length_comps(B, comps):
     return B.unary("sqrt", fx_dot_comps(B, comps, comps))
+
+
+def fx_i_noise(ex, nodes):
+    """Signed 2D gradient noise with the same lattice on CPU and in node groups."""
+    if len(nodes) != 1 or (point := ex.eval(nodes[0])).t != ("f", (2,)):
+        raise FxUnsupported("noise requires a float2 coordinate.")
+    return FxValue(("f", ()), [fx_gradient_noise(ex.B, *point.c)])
+
+
+def fx_gradient_noise(B, x, y):
+    ix, iy = B.unary("floor", x), B.unary("floor", y)
+    u, v = B.sub(x, ix), B.sub(y, iy)
+
+    def wrap(n):
+        return B.sub(n, B.mul(289.0, B.unary("floor", B.div(n, 289.0))))
+
+    def permute(n):
+        return wrap(B.mul(n, B.add(1.0, B.mul(34.0, n))))
+
+    def gradient(i, j):
+        seed = permute(wrap(B.add(iy, j)))
+        angle = B.mul(2 * math.pi / 289, permute(wrap(B.add(B.add(ix, i), seed))))
+        return B.add(B.mul(B.sub(u, i), B.unary("cos", angle)),
+                     B.mul(B.sub(v, j), B.unary("sin", angle)))
+
+    def blend(a, b, t):
+        # Quintic interpolation keeps the slope continuous at lattice boundaries.
+        weight = B.add(10.0, B.mul(t, B.sub(B.mul(t, 6.0), 15.0)))
+        weight = B.mul(B.mul(B.mul(t, t), t), weight)
+        return B.add(a, B.mul(B.sub(b, a), weight))
+
+    rows = [blend(gradient(0, j), gradient(1, j), u) for j in (0, 1)]
+    return B.mul(math.sqrt(2), blend(*rows, v))
 
 
 def fx_i_length(ex, nodes):
@@ -306,6 +341,11 @@ def fx_screen_derivative(axis, *, coarse=False):
     return run
 
 
+def fx_i_rcp(ex, nodes):
+    (a,) = fx_args(ex, nodes)
+    return ex.elementwise(lambda x: ex.B.div(1.0, x), FxValue(("f", a.t[1]), a.c))
+
+
 def fx_i_radians(ex, nodes):
     (a,) = fx_args(ex, nodes)
     return ex.elementwise(lambda x: ex.B.mul(x, math.pi / 180.0), FxValue(("f", a.t[1]), a.c))
@@ -354,7 +394,7 @@ def fx_i_as_is(ex, nodes):
 
 # Factory for tex2D, tex2Dlod, tex2Dproj and tex1D; the mode decides how the coordinate is turned into u, v
 # and level of detail.
-def fx_texture_call(mode, *, volume=False):
+def fx_texture_call(mode, *, volume=False, cube=False):
     def run(ex, nodes):
         sampler = ex.eval(nodes[0])
         coord = ex.eval(nodes[1])
@@ -371,6 +411,10 @@ def fx_texture_call(mode, *, volume=False):
             v = B.div(v, comps[3])
         elif mode == "1d":
             v = B.const(0.5)
+        if cube and hasattr(ex.env, "sample_cube"):
+            if len(comps) < (4 if mode == "lod" else 3):
+                raise FxUnsupported("A cube sample needs a direction and an explicit level for texCUBElod.")
+            return FxValue(("f", (4,)), ex.env.sample_cube(info, comps[:3], lod))
         if volume:
             if len(comps) < (4 if mode == 'lod' else 3):
                 raise FxUnsupported('A volume texture sample requires three coordinates and an explicit LOD for tex3Dlod.')
@@ -382,6 +426,7 @@ def fx_texture_call(mode, *, volume=False):
 
 # Name to implementation table. Native single-argument functions are added below by a loop.
 FX_INTRINSICS = {
+    "noise": fx_i_noise,
     "saturate": fx_i_saturate,
     "clamp": fx_i_clamp,
     "min": fx_i_min,
@@ -414,6 +459,7 @@ FX_INTRINSICS = {
     "ddx_fine": fx_screen_derivative("x"),
     "ddy_fine": fx_screen_derivative("y"),
     "fwidth": fx_screen_derivative("width", coarse=True),
+    "rcp": fx_i_rcp,
     "radians": fx_i_radians,
     "degrees": fx_i_degrees,
     "isnan": fx_i_isnan,
@@ -433,8 +479,8 @@ FX_INTRINSICS = {
     "tex1Dlod": fx_texture_call("lod"),
     "tex3D": fx_texture_call("plain", volume=True),
     "tex3Dlod": fx_texture_call("lod", volume=True),
-    "texCUBE": fx_texture_call("plain"),
-    "texCUBElod": fx_texture_call("lod"),
+    "texCUBE": fx_texture_call("plain", cube=True),
+    "texCUBElod": fx_texture_call("lod", cube=True),
 }
 
 

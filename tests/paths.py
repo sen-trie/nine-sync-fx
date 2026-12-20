@@ -1,13 +1,14 @@
-"""Load FX and its fixtures from the checkout containing the tests."""
+"""Load the FX add-on from the checkout containing the tests."""
 
 from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 import os
 import sys
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-FIXTURES = os.path.join(HERE, "fixtures")
+FIXTURES = Path(HERE) / 'fixtures'
 
 
 def prepare():

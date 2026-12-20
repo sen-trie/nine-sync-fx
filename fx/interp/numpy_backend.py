@@ -1,6 +1,19 @@
 import numpy as np
 
 
+def _power_of_two_mod(a, b):
+    # Scaling by a power of two is exact for normal floats. For small
+    # quotients truncation yields zero anyway. Preserve negative zero.
+    if (isinstance(a, np.ndarray) and a.dtype == np.float32 and a.size >= 256
+            and np.isscalar(b) and b in (2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)):
+        divisor = np.float32(b)
+        rem = a / divisor
+        np.trunc(rem, out=rem)
+        rem *= divisor
+        np.subtract(a, rem, out=rem)
+        return np.copysign(rem, a, out=rem)
+
+
 # Backend that computes with numpy arrays, one entry per vertex or pixel. It is the reference implementation
 # and the fallback when nodes cannot express the shader.
 # 'known' is only non-None for plain scalars, which lets the interpreter fold constants.
@@ -52,6 +65,9 @@ class FxNumpyBackend:
     # operands, taking fmod in float64 and narrowing back gives the same bits for every input.
     def mod(self, a, b):
         if self.dtype == np.float32:
+            result = _power_of_two_mod(a, b)
+            if result is not None:
+                return result
             wide = np.fmod(np.asarray(a, dtype=np.float32).astype(np.float64), np.asarray(b, dtype=np.float32).astype(np.float64))
             return wide.astype(np.float32)
         return np.fmod(a, b, dtype=self.dtype)
@@ -111,6 +127,9 @@ class FxNumpyBackend:
         return 1.0 - self.truth(a)
 
     def imod(self, a, b):
+        result = _power_of_two_mod(a, b)
+        if result is not None and np.result_type(a, b) == np.float32:
+            return result
         return np.fmod(a, b)
 
     def enter(self, name):
@@ -154,6 +173,71 @@ class FxD3D9PixelBackend(FxNumpyBackend):
         if constant_exponent and self.known(exponent) in range(-3, 7):
             return self.pow(base, exponent)
         return self.pow(np.abs(base), exponent)
+
+
+def _same_operand(x, y):
+    if x is y:
+        return True
+    if type(x) is not type(y) or isinstance(x, np.ndarray):
+        return False
+    if isinstance(x, np.generic):
+        return x.tobytes() == y.tobytes()
+    if isinstance(x, float):
+        return x.hex() == y.hex()
+    return x == y
+
+
+def _probe_operation(fn):
+    def evaluate(self, *args):
+        self.index += 1
+        saved = self.saved.get(self.index)
+        if saved is not None:
+            op, operands, result = saved
+            if op is fn and all(_same_operand(x, y) for x, y in zip(operands, args)):
+                return result
+            del self.saved[self.index]
+        result = fn(self, *args)
+        if self.record and isinstance(result, np.ndarray) and result.ndim == 1:
+            size = result.nbytes + sum(x.nbytes for x in args if isinstance(x, np.ndarray))
+            if size <= self.remaining:
+                self.remaining -= size
+                self.saved[self.index] = (fn, args, result)
+        return result
+    return evaluate
+
+
+class FxProbeBackend(FxNumpyBackend):
+    # One fixed vertex subset only. Shader arithmetic never modifies its
+    # operands. Hold references to the first probe's arrays, then discard a
+    # slot as soon as its operation, scalar bits or array identities change.
+    def __init__(self, dtype, budget):
+        super().__init__(dtype)
+        self.remaining = budget
+        self.saved = {}
+        self.index = 0
+        self.record = True
+
+    def rewind(self):
+        self.index = 0
+        self.record = False
+
+    add = _probe_operation(FxNumpyBackend.add)
+    sub = _probe_operation(FxNumpyBackend.sub)
+    mul = _probe_operation(FxNumpyBackend.mul)
+    div = _probe_operation(FxNumpyBackend.div)
+    mad = _probe_operation(FxNumpyBackend.mad)
+    idiv = _probe_operation(FxNumpyBackend.idiv)
+    neg = _probe_operation(FxNumpyBackend.neg)
+    mod = _probe_operation(FxNumpyBackend.mod)
+    imod = _probe_operation(FxNumpyBackend.imod)
+    unary = _probe_operation(FxNumpyBackend.unary)
+    atan2 = _probe_operation(FxNumpyBackend.atan2)
+    cmp = _probe_operation(FxNumpyBackend.cmp)
+    pow = _probe_operation(FxNumpyBackend.pow)
+    min = _probe_operation(FxNumpyBackend.min)
+    max = _probe_operation(FxNumpyBackend.max)
+    select = _probe_operation(FxNumpyBackend.select)
+    truth = _probe_operation(FxNumpyBackend.truth)
 
 
 FX_NP_UNARY = {

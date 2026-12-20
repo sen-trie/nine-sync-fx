@@ -6,4 +6,5 @@ tests/fixtures/out/
 
 # Local handoff and planning notes
 /.*-local/
+/.local/
 /docs/*

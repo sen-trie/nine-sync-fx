@@ -131,6 +131,7 @@ FX_NATIVE_INTRINSICS = {"cross", "normalize", "length", "dot", "distance", "refl
 
 
 FX_GROUP_INTRINSICS = {
+    "noise",
     "mul",
     "smoothstep",
     "lerp",

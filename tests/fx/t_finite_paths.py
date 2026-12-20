@@ -1,5 +1,8 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+
+import paths
+paths.prepare()
 import importlib
 strips = importlib.import_module("ninesync_fx.runtime.build.strips")
 numpy_backend = importlib.import_module("ninesync_fx.fx.interp.numpy_backend")
@@ -37,6 +40,19 @@ dividends = np.concatenate([specials,
 divisors = [256.0, -256.0, 1.0, 2.0, 0.5, 0.0078125, 3.0, 7.3, -0.1, 1e-30, 1e30, 1e-45, 0.0, -0.0, np.inf, -np.inf, np.nan, fin.max]
 backend = numpy_backend.FxNumpyBackend(np.float32)
 with np.errstate(all="ignore"):
+    for b in 2 ** np.arange(1, 11):
+        b = np.float32(b)
+        check("imod power of two %r" % b, backend.imod(dividends, b), np.fmod(dividends, b))
+    probe = numpy_backend.FxProbeBackend(np.float32, 16 << 20)
+    shared = probe.mul(dividends, np.float32(2))
+    probe.mul(shared, np.float32(0))
+    probe.rewind()
+    assert probe.mul(dividends, np.float32(2)) is shared
+    check("probe signed zero", probe.mul(shared, np.float32(-0.0)), backend.mul(shared, np.float32(-0.0)))
+    probe.rewind()
+    check("probe different lanes", probe.mul(dividends[::-1], np.float32(2)), shared[::-1])
+    probe.rewind()
+    check("probe different operation", probe.sub(dividends, np.float32(2)), dividends - 2)
     for b in divisors:
         check("mod scalar divisor %r" % b, backend.mod(dividends, np.float32(b)), fmod_reference(dividends, np.float32(b)))
         check("mod python divisor %r" % b, backend.mod(dividends, b), fmod_reference(dividends, b))
@@ -352,3 +368,5 @@ print("finite fast paths match the original on", checks - len(failed), "of", che
 if unique_inputs >= all_inputs:
     failed.append("no repeated instance was dropped")
 print("FAILED:", failed or "none")
+if failed:
+    raise AssertionError(failed)

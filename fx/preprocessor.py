@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 
 from .errors import FxError, FxUnsupported
@@ -101,12 +102,26 @@ class FxPreprocessor:
             candidate = os.path.join(folder, name)
             if os.path.isfile(candidate):
                 return candidate
-            folder_path = os.path.dirname(candidate)
-            wanted = os.path.basename(candidate).lower()
-            if os.path.isdir(folder_path):
-                for entry in os.listdir(folder_path):
-                    if entry.lower() == wanted:
-                        return os.path.join(folder_path, entry)
+            # A Windows include can differ in directory spelling too. Start at
+            # the nearest existing parent and refuse ambiguous case variants.
+            requested = Path(candidate)
+            current = next((p for p in requested.parents if p.is_dir()), None)
+            if current is None:
+                continue
+            try:
+                for part in requested.relative_to(current).parts:
+                    if (current / part).exists():
+                        current /= part
+                        continue
+                    matches = [p for p in current.iterdir() if p.name.lower() == part.lower()]
+                    if len(matches) != 1:
+                        break
+                    current = matches[0]
+                else:
+                    if current.is_file():
+                        return str(current)
+            except OSError:
+                continue
         return None
 
     def run_text(self, text, base_dir):
@@ -119,7 +134,11 @@ class FxPreprocessor:
         lines = text.split("\n")
         out = []
         stack = []
+        consumed = -1
         for index, line in enumerate(lines):
+            if index <= consumed:
+                out.append("")
+                continue
             stripped = line.strip()
             active = stack[-1][2] if stack else True
             if stripped.startswith("#"):
@@ -183,10 +202,21 @@ class FxPreprocessor:
                     finally:
                         self.depth -= 1
                 continue
-            expanded = self.expand(line) if active else ""
+            # A macro invocation can span ordinary newlines, even though a
+            # macro definition requires backslash continuations.
+            consumed = index
+            expanded = self.expand(line, defer_incomplete=True) if active else ""
+            while expanded is None:
+                if consumed + 1 == len(lines) or lines[consumed + 1].lstrip().startswith("#"):
+                    expanded = self.expand(line)
+                    break
+                consumed += 1
+                line += " " + lines[consumed]
+                expanded = self.expand(line, defer_incomplete=True)
             out.append(expanded)
             if trace is not None:
-                trace(source, spans[index], line, expanded, active, self.macros)
+                span = (spans[index][0], spans[consumed][1])
+                trace(source, span, line, expanded, active, self.macros)
         return "\n".join(out)
 
     def define(self, rest):
@@ -201,7 +231,7 @@ class FxPreprocessor:
     # Skips the token-level work when the line contains no macro name (most lines), which dominates parse time
     # on big effects.
     # 'hidden' stops a macro from expanding inside its own body.
-    def expand(self, text, hidden=frozenset()):
+    def expand(self, text, hidden=frozenset(), *, defer_incomplete=False):
         if not self.macros:
             return text
         if self.macros.keys().isdisjoint(FX_PP_IDENT.findall(text)):
@@ -211,25 +241,31 @@ class FxPreprocessor:
         i = 0
         while i < len(tokens):
             token = tokens[i]
-            if token in self.macros and token not in hidden and (token[0].isalpha() or token[0] == "_"):
-                params, body = self.macros[token]
-                if params is None:
-                    out.append(self.expand(body, hidden | {token}))
-                    i += 1
-                    continue
-                j = i + 1
-                while j < len(tokens) and tokens[j].isspace():
-                    j += 1
-                if j < len(tokens) and tokens[j] == "(":
-                    args, end = self.collect_args(tokens, j)
-                    if args is not None:
-                        expanded = [self.expand(a, hidden) for a in args]
-                        body_text = self.substitute(body, params, args, expanded)
-                        out.append(self.expand(body_text, hidden | {token}))
-                        i = end
-                        continue
-            out.append(token)
             i += 1
+            disabled = hidden
+            while token in self.macros and token not in disabled:
+                params, body = self.macros[token]
+                if params is not None:
+                    j = i
+                    while j < len(tokens) and tokens[j].isspace():
+                        j += 1
+                    if j == len(tokens) or tokens[j] != "(":
+                        break
+                    args, end = self.collect_args(tokens, j)
+                    if args is None:
+                        if defer_incomplete:
+                            return None
+                        break
+                    expanded = [self.expand(a, hidden) for a in args]
+                    body = self.substitute(body, params, args, expanded)
+                    i = end
+                disabled = disabled | {token}
+                token = self.expand(body, disabled)
+                # A pass alias can expand to a function name with its
+                # argument list still in the caller's token stream.
+                if token not in self.macros or self.macros[token][0] is None:
+                    break
+            out.append(token)
         return "".join(out)
 
     def collect_args(self, tokens, start):

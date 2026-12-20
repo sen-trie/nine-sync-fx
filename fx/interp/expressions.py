@@ -307,6 +307,25 @@ class FxExpressions:
                 raise FxError("expression is not assignable")
 
     def assign(self, target, value):
+        if target[0] == "ctor":
+            # Packed derivative writes such as float4(dxSize, dx) = ddx(...).
+            # Resolve every destination before assigning any lanes.
+            _, type_name, parts = target
+            t = fx_resolve_type(type_name, self.program)
+            if (not fx_is_numeric(t) or len(t[1]) != 1 or any(part[0] != "id" for part in parts)
+                    or len({part[1] for part in parts}) != len(parts)):
+                raise FxError("Packed vector assignment requires distinct numeric variables.")
+            types = [self.eval(part).t for part in parts]
+            if (any(not fx_is_numeric(p) or len(p[1]) > 1 or p[0] != t[0] for p in types)
+                    or sum(fx_count(p[1]) for p in types) != fx_count(t[1])):
+                raise FxError("Packed vector assignment has incompatible destination types.")
+            lanes = self.convert(value, t).c
+            start = 0
+            for part, dest in zip(parts, types):
+                end = start + fx_count(dest[1])
+                self.assign(part, FxValue(dest, lanes[start:end]))
+                start = end
+            return
         name, path = self.lvalue_path(target)
         scope, _ = self.lookup(name)
         if scope is None:

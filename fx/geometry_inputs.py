@@ -15,6 +15,7 @@ from .types import (
 def fx_vertex_inputs(positions, normals, uvs, indices, colors=None):
     dtype = positions.dtype if positions.dtype.kind == "f" else np.float64
     columns = {}
+    inputs = {}
 
     def constant(value, n):
         found = columns.get(value)
@@ -26,6 +27,11 @@ def fx_vertex_inputs(positions, normals, uvs, indices, colors=None):
         B = ex.B
 
         def get(semantic, t):
+            if not fx_is_numeric(t):
+                return ex.zero(t)
+            key = semantic, t[1]
+            if key in inputs:
+                return FxValue(("f", t[1]), list(inputs[key]))
             n = len(positions)
             if semantic == "POSITION0":
                 comps = [positions[:, 0], positions[:, 1], positions[:, 2], constant(1.0, n)]
@@ -41,10 +47,11 @@ def fx_vertex_inputs(positions, normals, uvs, indices, colors=None):
                 comps = [constant(1.0, n)] * 4
             else:
                 comps = [constant(0.0, n), constant(0.0, n), constant(0.0, n), constant(1.0, n)]
-            if not fx_is_numeric(t):
-                return ex.zero(t)
             count = fx_count(t[1])
-            comps = (comps + [np.zeros(n)] * 16)[:count]
+            if count > len(comps):
+                comps.extend([np.zeros(n)] * (count - len(comps)))
+            comps = comps[:count]
+            inputs[key] = tuple(comps)
             return FxValue(("f", t[1]), comps)
 
         return get

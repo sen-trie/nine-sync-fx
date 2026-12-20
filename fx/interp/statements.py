@@ -175,6 +175,18 @@ class FxStatements:
                 self.exec(body)
                 loop.cont = 0.0
                 if step is not None and not self.inactive():
+                    # A for-local induction variable dies with this loop.
+                    # Lanes outside the branch or already broken cannot read
+                    # its next value. Masking i++ would turn a fixed trip
+                    # count into a varying one on the node backend.
+                    if (not self.B.vectorized and step[0] in ("pre", "post") and step[2][0] == "id"
+                            and step[2][1] in frame.scopes[-1]):
+                        name = step[2][1]
+                        current = frame.scopes[-1][name]
+                        if current.t == ("i", ()) and self.B.known(current.c[0]) is not None:
+                            one = FxValue(current.t, [self.B.const(1.0)])
+                            frame.scopes[-1][name] = self.binary(step[1][0], current, one)
+                            continue
                     self.eval(step)
             else:
                 raise FxUnsupported("loop did not finish")

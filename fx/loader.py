@@ -1,5 +1,7 @@
 import os
 
+from .errors import FxUnknownLocalType
+
 from .lexer import fx_tokenize
 from .params import fx_find_params
 from .parser import FxParser
@@ -45,7 +47,16 @@ def fx_parse_file(path, defines=None):
 def fx_parse_file_uncached(path, defines=None):
     folder = os.path.dirname(os.path.abspath(path))
     pre = FxPreprocessor(folder, defines)
-    return fx_parse_source(pre.run_file(path), folder, pre.files)
+    try:
+        return fx_parse_source(pre.run_file(path), folder, pre.files)
+    except FxUnknownLocalType as error:
+        if error.name != "MMM_SKINNING_OUTPUT":
+            raise
+        from .mmm import bind_model, model_source
+        text, files = model_source(path, folder, defines)
+        program = fx_parse_source(text, folder, files)
+        bind_model(program)
+        return program
 
 
 def fx_parse_source(text, folder, files, *, token_spans=None):

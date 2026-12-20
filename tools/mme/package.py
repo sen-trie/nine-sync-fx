@@ -5,7 +5,7 @@ from fx.errors import FxError
 from fx.loader import fx_parse_source
 from fx.preprocessor import FxPreprocessor
 from fx.textures import fx_find_file
-from xfile.cache import parse_x_bytes
+from xfile.cache import X_EFFECT_MODES, parse_x_bytes
 from xfile.model import XError
 
 from fx.mme_inspect import inspect_program
@@ -60,6 +60,8 @@ def inspect_mesh(root, name):
         scene = parse_x_bytes(path.read_bytes())
         info.update(format=scene.mode, faces=sum(len(m.faces) for m in scene.meshes),
                     subsets=sum(max(1, len(m.materials)) for m in scene.meshes), warnings=list(scene.warnings))
+        if scene.mode not in X_EFFECT_MODES:
+            raise XError(f"Unsupported .x format {scene.mode!r}")
         parts = {p.strip() for mesh in scene.meshes for mat in mesh.materials if mat.texture
                  for p in mat.texture.replace("\\\\", "\\").split("*")}
         for texture in sorted(parts - {""}):
@@ -68,6 +70,7 @@ def inspect_mesh(root, name):
             if ref["path"] is None:
                 info["warnings"].append(f"Missing mesh texture: {texture}")
     except INPUT_ERRORS as error:
+        info["error"] = str(error)
         info["warnings"].append(str(error))
     return info
 

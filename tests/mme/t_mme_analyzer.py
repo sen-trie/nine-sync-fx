@@ -113,13 +113,45 @@ class AnalyzerTests(unittest.TestCase):
             self.assertIsNone(effects["cut.fx"]["compatibility_prediction"])
             self.assertEqual(effects["ok/triangle.fx"]["stage"], "PARSED")
 
+    def test_effect_geometry_encodings(self):
+        from struct import pack
+        import zlib
+
+        def compressed(body):
+            stream = zlib.compressobj(wbits=-15)
+            chunk = b"CK" + stream.compress(body) + stream.flush()
+            return pack("<IHH", len(body) + 16, len(body), len(chunk)) + chunk
+
+        binary = (pack("<HI4sH", 1, 4, b"Mesh", 10) + pack("<HI", 3, 3)
+                  + pack("<HI9f", 7, 9, 0, 0, 0, 1, 0, 0, 0, 1, 0)
+                  + pack("<HI5IH", 6, 5, 1, 3, 0, 1, 2, 11))
+        text = b"Mesh { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; }"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(FIX / "triangle", root, dirs_exist_ok=True)
+            mesh = root / "triangle.x"
+            for mode, body in [(b"txt ", text), (b"bin ", binary),
+                               (b"tzip", compressed(text)), (b"bzip", compressed(binary))]:
+                with self.subTest(mode=mode):
+                    mesh.write_bytes(b"xof 0303" + mode + b"0032" + body)
+                    report = scan_package(root, probe=True)
+                    self.assertEqual(report["meshes"][0]["faces"], 1)
+                    self.assertEqual(report["effects"][0]["dry_run"], "sample_evaluated")
+            for raw in (b"xof 0303junk0032", b"xof 0303bzip0032", b"xof 0303bin 0032" + binary[:-1]):
+                with self.subTest(raw=raw[:16]):
+                    mesh.write_bytes(raw)
+                    report = scan_package(root, probe=True)
+                    effect = report["effects"][0]
+                    self.assertIn(report["meshes"][0]["error"], effect["unsupported"])
+                    self.assertEqual(effect["dry_run"], "not_run")
+
     def test_binary_mesh_and_resource_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "s.x").write_bytes(b"xof 0303bin 0032")
             (root / "s.fx").write_text('texture a <string ResourceName="lost.png";>; technique T {pass P {}}')
             effect = scan_package(root)["effects"][0]
-            self.assertIn("binary/compressed .x effect geometry", effect["unsupported"])
+            self.assertIn("Geometry pass has no drawable mesh faces", effect["warnings"])
             self.assertEqual(effect["resources"][0], {"name": "lost.png", "path": None})
             self.assertEqual(effect["dry_run"], "not_run")
 

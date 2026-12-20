@@ -205,10 +205,11 @@ def inspect_program(program, mesh, report, resource, controller, routing, probe)
         modes.add("A4")
         targets.add("MODEL_MATERIAL")
         unsupported.add("model material assignment")
-    if mesh and mesh["format"] not in {None, "txt"} and geometry:
-        blockers.add("binary/compressed .x effect geometry")
-    if mesh and mesh["format"] == "txt" and not mesh["faces"] and geometry:
-        warnings.append("Geometry pass has no drawable mesh faces")
+    if mesh and geometry:
+        if mesh.get("error"):
+            blockers.add(mesh["error"])
+        elif not mesh["faces"]:
+            warnings.append("Geometry pass has no drawable mesh faces")
     if not buffer and "D4" in dependencies and "SCENE_RENDER" not in targets:
         warnings.append("Color target routing: check matching earlier geometry writers and texture sampling")
         if not geometry:

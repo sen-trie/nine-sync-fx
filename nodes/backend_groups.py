@@ -126,6 +126,24 @@ class MmeGroupCalls:
     def bypass_vector_round_trips(self):
         """Forward live float lanes after the compiler knows which outputs survived."""
         changed = False
+        if self.tree.bl_idname == "ShaderNodeTree" and getattr(self, "vector_arithmetic", False):
+            # A sampled RGB color already converts to XYZ at a vector input.
+            # Keep interpolant readers intact for the vertex export liveness pass.
+            for combine in self.nodes:
+                if combine.type != "COMBXYZ" or combine.mute or not all(s.is_linked for s in combine.inputs):
+                    continue
+                lanes = [s.links[0].from_socket for s in combine.inputs]
+                split = lanes[0].node
+                if (split.type != "SEPARATE_COLOR" or split.mode != "RGB" or split.mute
+                        or lanes != list(split.outputs[:3]) or not split.inputs[0].is_linked):
+                    continue
+                color = split.inputs[0].links[0].from_socket
+                if color.type != "RGBA" or color.node.type not in {"TEX_IMAGE", "GROUP"}:
+                    continue
+                for link in list(combine.outputs[0].links):
+                    if link.to_socket.type == "VECTOR" and not link.to_socket.is_multi_input:
+                        self.links.new(color, link.to_socket)
+                        changed = True
         for separate in self.nodes:
             if separate.bl_idname != "ShaderNodeSeparateXYZ" or separate.mute or not separate.inputs[0].is_linked:
                 continue
@@ -341,7 +359,9 @@ class MmeGroupCalls:
     # native matrix nodes, then vector maths, then the generic implementation.
     def intrinsic_group_tree(self, ex, name, types):
         signature = "%s(%s)" % (name, ",".join(fx_type_name(t) for t in types))
-        key = "in:%s:%s:v%d" % (self.tree_tag, signature, MME_CORE_VERSION)
+        # Older matrix helpers in the library have a Group Input per lane.
+        revision = ":shared_input" if name == "mul" and self.tree_tag == "GN" else ""
+        key = "in:%s:%s%s:v%d" % (self.tree_tag, signature, revision, MME_CORE_VERSION)
         program = ex.program
         backend = type(self)
 

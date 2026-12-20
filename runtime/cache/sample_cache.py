@@ -3,8 +3,7 @@ import numpy as np
 from collections import OrderedDict
 
 from ...common.constants import MME_ANALYSIS_DTYPE
-from ...common.digest import file_digest
-from ..manifest import mme_texture_digest
+from ..manifest import mme_build_digests
 from ..inputs.variants import mme_exact_state_key
 
 
@@ -12,11 +11,12 @@ from ..inputs.variants import mme_exact_state_key
 # textures the effect names, the pass, the vertex inputs the rows use, the loop instances and the batching. Two calls
 # with equal keys and equal exact state keys evaluate the same shader on the same inputs.
 def mme_sample_pass_key(runtime, draw, src, rows, instances, density, batch):
+    files, _mesh, textures = mme_build_digests(runtime)
     h = hashlib.sha1()
     h.update(repr((
         np.dtype(MME_ANALYSIS_DTYPE).str,
-        tuple(file_digest(name) for name in runtime.program.files),
-        mme_texture_digest(runtime),
+        files,
+        textures,
         draw.technique.name,
         draw.fx_pass.name,
         draw.subset,

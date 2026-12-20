@@ -1,6 +1,9 @@
 import os, shutil, subprocess, sys, tempfile, types
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import time
+import bpy
+from harness_fx import mb
+from paths import REPO
 import importlib
 store = importlib.import_module("ninesync_fx.nodes.library_store")
 std = importlib.import_module("ninesync_fx.nodes.standard_groups")
@@ -261,7 +264,7 @@ check("save: second run keeps every key", second == 3 and keys(user) == {ka("b")
 clear_groups()
 
 folder, user, bundled = stage("rebuild")
-shutil.copyfile(os.path.join(paths.REPO, "data", mb.MME_CORE_FILE), bundled)
+shutil.copyfile(os.path.join(REPO, "data", mb.MME_CORE_FILE), bundled)
 sync()
 real_info = store.mme_library_read(user)
 check("shipped library: mixed v1/v2 handled", real_info is not None and real_info.version == V)
@@ -269,13 +272,15 @@ built = std.mme_build_standard_groups(force=True)
 count = std.mme_save_core_library()
 reread = store.mme_library_read(user)
 check("rebuild standard: saved to the user library", built > 0 and count >= built and reread.version == V)
-for name in ["core:camera:GN:v%d" % V, "core:clip:GN:float32:v%d" % V]:
+for name in ["core:camera:GN:v%d" % V, "core:clip:GN:float32:r2:v%d" % V]:
     check("rebuild standard: holds " + name, name in reread.keys())
 clear_groups()
 mb.mme_group_stats_reset()
 mb._mme_groups.clear()
 g = mb.mme_geo_clip_group()
 check("appended from the user library, nested groups included", mb._mme_core["stats"]["library"] >= 1 and mb._mme_core["stats"]["built"] == 0)
+check("clip shares one input and combines validity checks", len(g.nodes) <= 63 and
+      sum(n.type == "GROUP_INPUT" for n in g.nodes) == 1)
 clear_groups()
 
 print("-- open operator")
@@ -318,3 +323,5 @@ check("this Blender after explicit tick: opened", r == {"FINISHED"} and os.path.
 
 print("FAILED:", FAILED if FAILED else "none")
 shutil.rmtree(WORK, ignore_errors=True)
+if FAILED:
+    raise AssertionError(FAILED)

@@ -11,7 +11,6 @@ from ...common.constants import (
     MME_GATE_VERSION,
     MME_PRUNE_TR,
 )
-from ...common.digest import file_digest
 from ...common.log import log
 from ...fx.entry import (
     fx_entry,
@@ -34,7 +33,7 @@ from ..cache.cache_store import (
     mme_cache_trim,
 )
 from ..frame_state import mme_prune_state
-from ..manifest import mme_texture_digest
+from ..manifest import mme_build_digests
 from ..cache.precull import (
     mme_precull_load,
     mme_precull_save,
@@ -204,8 +203,7 @@ def mme_ps_numpy_alpha(runtime, draw, state, inputs, loop_values, count):
 # effect, mesh and texture contents, the pass, the probe state's exact bits, the output layout, the opacity globals, the
 # instance count and the gate constants, with the Blender and numpy versions that evaluate it.
 def mme_gate_file(runtime, draw, probe, vs_outputs, tr_names, instances, kind="gates", extra=()):
-    stamp = tuple(file_digest(name) for name in runtime.program.files)
-    xstamp = file_digest(runtime.x_path)
+    stamp, xstamp, textures = mme_build_digests(runtime)
     if "missing" in stamp or xstamp == "missing":
         return None
     text = repr((
@@ -214,7 +212,7 @@ def mme_gate_file(runtime, draw, probe, vs_outputs, tr_names, instances, kind="g
         np.__version__,
         stamp,
         xstamp,
-        mme_texture_digest(runtime),
+        textures,
         draw.technique.name,
         draw.fx_pass.name,
         draw.subset,
@@ -319,8 +317,12 @@ def mme_view_changes_gate(runtime, draw, state, gates, tr_names, instances):
             break
     else:
         return False
-    faces = [f for f, subset in zip(runtime.faces, runtime.face_subsets) if subset == draw.subset]
-    vertices = np.unique(np.concatenate(faces))
+    cached = (getattr(runtime, "subset_geometry", None) or {}).get(draw.subset)
+    if cached is None:
+        faces = [f for f, subset in zip(runtime.faces, runtime.face_subsets) if subset == draw.subset]
+        vertices = np.unique(np.concatenate(faces))
+    else:
+        vertices = cached[0]
     src = vertices[np.linspace(0, len(vertices) - 1, min(len(vertices), 64), dtype=int)]
     inst = np.linspace(0, instances - 1, len(src), dtype=int)
     data = MmePassData(draw, src, inst, mme_loop_values(draw, inst, 1.0), runtime)
@@ -359,21 +361,24 @@ def mme_alpha_gates_search(runtime, draw, state, vs_outputs, tr_names, instances
             if value is not None:
                 for name in tr_names:
                     probe.controls[name] = [value]
-            alpha = mme_ps_numpy_alpha(runtime, draw, probe, base, loops, count)
-            if alpha is None:
-                return None
-            if (alpha > MME_GATE_ALPHA).any():
-                lit = True
-            for semantic, k in candidates:
-                if not closed[(semantic, k)]:
-                    continue
-                inputs = dict(base)
-                comps = list(base[semantic])
-                comps[k] = np.full(count, MME_GATE_EPS)
-                inputs[semantic] = comps
-                gated = mme_ps_numpy_alpha(runtime, draw, probe, inputs, loops, count)
-                if gated is None or (gated > MME_GATE_ALPHA).any():
-                    closed[(semantic, k)] = False
+            # Pixel lanes are independent. Evaluate the reference and up to
+            # eight candidate gates per call with identical loop indices.
+            active = [c for c in candidates if closed[c]]
+            for start in range(0, max(1, len(active)), 8):
+                batch = active[start:start + 8]
+                rows = len(batch) + 1
+                inputs = {sem: [np.tile(v, rows) for v in values] for sem, values in base.items()}
+                for row, (sem, k) in enumerate(batch, 1):
+                    inputs[sem][k][row * count:(row + 1) * count] = MME_GATE_EPS
+                indices = {var: np.tile(v, rows) for var, v in loops.items()}
+                alpha = mme_ps_numpy_alpha(runtime, draw, probe, inputs, indices, rows * count)
+                if alpha is None:
+                    return None
+                visible = (alpha.reshape(rows, count) > MME_GATE_ALPHA).any(axis=1)
+                lit |= bool(visible[0])
+                for candidate, opened in zip(batch, visible[1:]):
+                    if opened:
+                        closed[candidate] = False
     except Exception as error:
         log.debug("alpha gate probe for %s failed: %s", draw.fx_pass.name, error)
         return None
@@ -417,6 +422,12 @@ def mme_grow_faces(all_faces, kept, rings):
 
 # Faces that touch at least one kept vertex (and one open vertex when opened is given).
 def mme_keep_faces(local_faces, keep, offset=0, opened=None):
+    if len(local_faces) >= 1024 and all(len(f) == 3 for f in local_faces):
+        indices = np.asarray(local_faces, dtype=np.int64) + offset
+        mask = np.asarray(keep)[indices].any(axis=1)
+        if opened is not None:
+            mask &= np.asarray(opened)[indices].any(axis=1)
+        return [local_faces[i] for i in np.flatnonzero(mask).tolist()]
     if opened is None:
         return [f for f in local_faces if any(keep[v + offset] for v in f)]
     return [f for f in local_faces if any(keep[v + offset] for v in f) and any(opened[v + offset] for v in f)]

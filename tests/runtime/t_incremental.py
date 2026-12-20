@@ -1,5 +1,6 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import json
+from harness_fx import FIX, Key, bpy, mb, pkg, setup_scene
 FX2 = (FIX + "/Synth/synth.fx"); X2 = (FIX + "/Synth/synth.x")
 scene, col, root, cam = setup_scene()
 bpy.data.objects.remove(root)

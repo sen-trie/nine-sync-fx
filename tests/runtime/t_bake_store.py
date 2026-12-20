@@ -1,5 +1,6 @@
-import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_fx import *
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tempfile
+from harness_fx import FIX, Key, bpy, mb, np, setup_scene
 import hashlib
 import shutil
 
@@ -55,6 +56,7 @@ root_a, kids_a = project("a", 0.2)
 first = [mb.mme_bake_pass(bpy.context, k, 0, 20, settings, False) for k in kids_a]
 check("the first project bakes into the shared store", first == ["baked"] * len(kids_a) and len(os.listdir(store)) == len(kids_a))
 seen_a = [signature(k, 10) for k in kids_a]
+check("published bakes resolve geometry at the new path", all(count > 0 for count, _ in seen_a))
 check("the bake is not written beside the .blend", not any(os.path.isdir(os.path.join(settings.mme_bake_dir, n)) for n in ("ninesync_fx",)))
 
 root_b, kids_b = project("b", 0.2)
@@ -85,3 +87,5 @@ before = len(os.listdir(store))
 mb.mme_store_trim(1)
 check("trim removes the least recently used bakes to fit the limit", len(os.listdir(store)) < before)
 print("FAILED: %s" % (", ".join(failed) if failed else "none"))
+if failed:
+    raise AssertionError(failed)

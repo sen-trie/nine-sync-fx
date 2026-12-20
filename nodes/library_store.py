@@ -1,6 +1,7 @@
 import bpy
 import contextlib
 import glob
+import hashlib
 import os
 import re
 import shutil
@@ -311,11 +312,27 @@ def mme_library_validate(path, keys, version):
     return info
 
 
-def mme_library_install(bundled, target, previous, version):
+# Only this validated release can skip opening the whole library. A changed
+# bundle (including a development build) uses the full validation path.
+_BUNDLE_SHA256 = "e9351dfe264fc99d38f7971b9115cd5ca60c113a5e6663799b5d0a44ec128f62"
+
+
+def _stock_library(path):
+    if MME_CORE_VERSION != 2 or not os.path.isfile(path):
+        return False
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == _BUNDLE_SHA256
+
+
+def mme_library_install(bundled, target, previous, version, *, stock=False):
     temp = mme_temp_path(target, "install")
     try:
         shutil.copyfile(bundled, temp)
-        mme_library_validate(temp, (), version)
+        if stock:
+            if not _stock_library(temp):
+                raise OSError("The installed library differs from the bundled copy")
+        else:
+            mme_library_validate(temp, (), version)
         mme_library_swap(temp, target, previous)
     finally:
         mme_remove_quietly(temp)
@@ -365,6 +382,12 @@ def mme_library_set_fallback(reason):
 
 
 def mme_library_apply(bundled_path, target):
+    if _stock_library(bundled_path):
+        if _stock_library(target):
+            return
+        if not os.path.exists(target) and not os.path.exists(target + ".bak"):
+            mme_library_install(bundled_path, target, None, MME_CORE_VERSION, stock=True)
+            return
     bundled = mme_library_read(bundled_path)
     user = mme_library_read(target)
     if user is None or user.version is None:

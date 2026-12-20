@@ -143,7 +143,7 @@ class MmeTreeBackend(MmeGroupCalls):
     # the socket's own type).
     def feed(self, socket, value):
         if isinstance(value, MmeSock):
-            self.links.new(value.socket, socket)
+            self.links.new(value.socket, socket, verify_limits=socket.is_linked)
             return
         value = float(value)
         if socket.type == "BOOLEAN":
@@ -452,8 +452,9 @@ class MmeTreeBackend(MmeGroupCalls):
         if node is None:
             node = self.new("NodeGroupInput")
             self.input_nodes.append(node)
-            if portal is not None:
-                self.input_portals[portal] = node
+            # Share the default portal too. Adding an interface socket updates
+            # every Group Input node, including copies with hidden sockets.
+            self.input_portals[portal] = node
         socket = next(s for s in node.outputs if s.identifier == item.identifier)
         result = MmeSock(socket)
         self.inputs[key] = result

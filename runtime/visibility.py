@@ -15,6 +15,8 @@ from ..common.constants import (
     MME_PRUNE_TR,
 )
 from ..common.log import log
+from ..fx.geometry_inputs import fx_vertex_inputs
+from ..fx.interp.numpy_backend import FxProbeBackend
 from .frame_state import mme_prune_state
 from .progress import mme_progress_within
 from .inputs.variants import (
@@ -136,16 +138,32 @@ def mme_visibility_runs(runtime, data, state, tr_names, gates):
 # A pass larger than the memory budget's batch is evaluated in fixed ranges of its vertices, each with its own
 # texture memo, so a later state still finds the samples of the same vertices from an earlier one.
 def mme_evaluate_visibility(runtime, data, runs, tr_names, gates, keep, opened, label=""):
+    # Finish all probes for one range before advancing. This bounds the lifetime
+    # of texture samples and lets repeated probes reuse the same vertex inputs.
+    cap = mme_budget(runtime)["precull"]
+    if len(runs) >= 4:
+        cap = min(cap, 131072)
+    reads = set()
+    for start in range(0, data.count, cap):
+        end = min(start + cap, data.count)
+        block = data
+        if data.count > cap:
+            block = data.subset(np.arange(start, end), runtime)
+            block.memo = {}
+        reads |= _visibility_block(runtime, block, runs, tr_names, gates,
+                                   keep[start:end], opened[start:end], label, start, data.count)
+    return reads
+
+
+def _visibility_block(runtime, data, runs, tr_names, gates, keep, opened, label, start, total):
     pending = np.arange(data.count)
     subset = data
-    cap = mme_budget(runtime)["precull"]
-    batched = data.count > cap
-    memos = {}
     reads = set()
     seen = {}
+    arithmetic = None
     skipped = 0
     for step, (probe, value) in enumerate(runs):
-        mme_progress_within(0.1 + 0.5 * (step + 1) / max(1, len(runs)), "%svisibility %d/%d" % (label, step + 1, len(runs)))
+        mme_progress_within(0.1 + 0.5 * (start + data.count * (step + 1) / len(runs)) / total, "%svisibility %d/%d" % (label, step + 1, len(runs)))
         if not len(pending):
             break
         if value is not None:
@@ -156,36 +174,32 @@ def mme_evaluate_visibility(runtime, data, runs, tr_names, gates, keep, opened, 
             skipped += 1
             continue
         read = set()
-        if batched:
-            bounds = np.searchsorted(pending, np.arange(0, data.count + cap, cap))
-            parts = [(k, pending[bounds[k]:bounds[k + 1]]) for k in range(len(bounds) - 1) if bounds[k + 1] > bounds[k]]
-        else:
-            parts = [(0, pending)]
-        for k, lanes in parts:
-            if batched:
-                part = data.subset(lanes, runtime)
-                part.memo = memos.setdefault(k, {})
-            else:
-                part = subset
-            outputs, ex = mme_run_vs(runtime, part, probe, MME_ANALYSIS_DTYPE)
-            read |= getattr(ex.env, "reads", set())
-            count = len(lanes)
-            keep[lanes] |= ~mme_clip_culled(outputs, probe, count)
-            for semantic, c in gates:
-                found = outputs.get(semantic)
-                if found is None or c >= len(found.c):
-                    opened[lanes] = True
-                    continue
-                values = np.broadcast_to(np.asarray(found.c[c]), (count,))
-                opened[lanes] |= ~(np.abs(values) <= MME_GATE_EPS)
-            del part, outputs, ex
+        if arithmetic:
+            arithmetic[0].rewind()
+        elif (len(runs) - step >= 4 and 16384 <= subset.count <= 131072
+              and not mme_budget(runtime)["spill"]):
+            positions, normals, uvs, _ = subset.as_dtype(MME_ANALYSIS_DTYPE)
+            arithmetic = (FxProbeBackend(MME_ANALYSIS_DTYPE, 64 << 20),
+                          fx_vertex_inputs(positions, normals, uvs, subset.src))
+        outputs, ex = mme_run_vs(runtime, subset, probe, MME_ANALYSIS_DTYPE, probe=arithmetic)
+        read |= getattr(ex.env, "reads", set())
+        count = len(pending)
+        keep[pending] |= ~mme_clip_culled(outputs, probe, count)
+        for semantic, c in gates:
+            found = outputs.get(semantic)
+            if found is None or c >= len(found.c):
+                opened[pending] = True
+                continue
+            values = np.broadcast_to(np.asarray(found.c[c]), (count,))
+            opened[pending] |= ~(np.abs(values) <= MME_GATE_EPS)
+        del outputs, ex
         read = frozenset(read)
         reads |= read
         seen.setdefault(read, set()).add(mme_condition_key(condition, read, runtime.program))
         settled = keep[pending] & opened[pending]
         if settled.any():
-            if not batched:
-                subset = data.subset(pending[~settled], runtime, subset, np.flatnonzero(~settled))
+            arithmetic = None
+            subset = data.subset(pending[~settled], runtime, subset, np.flatnonzero(~settled))
             pending = pending[~settled]
     if skipped:
         log.debug("%svisibility: %d of %d probe state(s) repeated an evaluated one and were skipped", label, skipped, len(runs))

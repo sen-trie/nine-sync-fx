@@ -8,9 +8,8 @@ from ...common.constants import (
     MME_PRECULL_GROUPS,
     MME_PRECULL_VERSION,
 )
-from ...common.digest import file_digest
 from ...common.log import log
-from ..manifest import mme_texture_digest
+from ..manifest import mme_build_digests
 from .cache_store import (
     mme_cache_count,
     mme_cache_path,
@@ -23,8 +22,7 @@ from .cache_store import (
 # can sample them), the Blender version, pass identity, used
 # vertices, gates and instance count, so any change selects a new file and a copy of the same files elsewhere shares it.
 def mme_precull_file(runtime, draw, used, gates, extra):
-    stamp = tuple(file_digest(name) for name in runtime.program.files)
-    xstamp = file_digest(runtime.x_path)
+    stamp, xstamp, textures = mme_build_digests(runtime)
     if "missing" in stamp or xstamp == "missing":
         return None
     text = repr((
@@ -32,7 +30,7 @@ def mme_precull_file(runtime, draw, used, gates, extra):
         tuple(bpy.app.version),
         stamp,
         xstamp,
-        mme_texture_digest(runtime),
+        textures,
         draw.technique.name,
         draw.fx_pass.name,
         draw.subset,

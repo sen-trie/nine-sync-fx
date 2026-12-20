@@ -125,7 +125,7 @@ def mme_geo_group_scene(group):
 
 # Shared group: Blender object transform to an MMD row-vector world matrix.
 def mme_geo_matrix_group():
-    key = "core:mmd_matrix:GN:v%d" % MME_CORE_VERSION
+    key = "core:mmd_matrix:GN:shared_input:v%d" % MME_CORE_VERSION
 
     def build(group):
         S = mme_geo_group_scene(group)
@@ -193,7 +193,7 @@ def mme_geo_light_group():
 # Shared group: clip-space vertex-shader output back to object space with a 'culled' flag (the node version of
 # fx_clip_to_world).
 def mme_geo_clip_group():
-    key = "core:clip:GN:float32:v%d" % MME_CORE_VERSION
+    key = "core:clip:GN:float32:r2:v%d" % MME_CORE_VERSION
 
     def build(group):
         S = mme_geo_group_scene(group)
@@ -228,8 +228,11 @@ def mme_geo_clip_group():
         persp = T.lor(tiny, T.lor(outside, behind))
         ortho_cull = T.lor(T.cmp("<", abs_w, 1e-12), T.lor(T.cmp("<", z, 0.0), T.cmp(">", z, w)))
         culled = T.select(ortho, ortho_cull, persp)
-        for value in world:
-            culled = T.lor(culled, T.lnot(T.cmp("==", value, value)))
+        # Keep the per-lane self comparisons, including their non-finite
+        # behavior. One NAND replaces three individual negations.
+        valid_x, valid_y, valid_z = (T.cmp("==", value, value) for value in world)
+        invalid = T.bool_math("NAND", T.land(valid_x, valid_y), valid_z)
+        culled = T.lor(culled, invalid)
         T.statement("MMD world to object space")
         blender = T.vm("SCALE", "MMD units to Blender", T.vector_of([world[0], world[2], world[1]]), scale=unit).socket
         to_local = S.node("FunctionNodeTransformPoint")

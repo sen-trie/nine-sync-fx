@@ -76,8 +76,7 @@ def mme_owned(collection, owner):
 # Clears a group for regeneration but keeps its outputs, so users of the group keep their links.
 def mme_reset_group(group, keep_outputs=True):
     bodies = mme_generated_stage_groups(group)
-    for node in list(group.nodes):
-        group.nodes.remove(node)
+    group.nodes.clear()
     mme_free_groups(bodies)
     for item in list(group.interface.items_tree):
         if item.item_type != "SOCKET":
@@ -207,8 +206,7 @@ def mme_compile_material(name, runtime, draw, state, vs_outputs, owner=None):
     group_node = next((n for n in tree.nodes if n.bl_idname == "ShaderNodeGroup" and n.node_tree == group), None)
     fresh = not edited or group_node is None
     if fresh:
-        for node in list(tree.nodes):
-            tree.nodes.remove(node)
+        tree.nodes.clear()
         group_node = tree.nodes.new("ShaderNodeGroup")
         group_node.node_tree = group
         group_node.name = "MME Pixel Shader"

@@ -160,9 +160,11 @@ class MmeStripSamples:
         cul = np.broadcast_to(np.asarray(cull, dtype=bool), (count,)).reshape(n, self.R, self.W)
         visible = ~cul
         if visible.any():
-            seen = pos[visible]
-            np.minimum(self.lo, seen.min(0), out=self.lo)
-            np.maximum(self.hi, seen.max(0), out=self.hi)
+            seen = pos.reshape(-1, 3) if visible.all() else pos[visible]
+            for axis in range(3):
+                column = seen[:, axis]
+                self.lo[axis] = min(self.lo[axis], column.min())
+                self.hi[axis] = max(self.hi[axis], column.max())
         widths = np.linalg.norm(pos[:, :, -1] - pos[:, :, 0], axis=-1) if self.widths is not None else None
         pos32 = pos.astype(np.float32)
         del pos
@@ -173,6 +175,14 @@ class MmeStripSamples:
         blocks = []
         for k, c in enumerate(comps):
             raw = np.broadcast_to(np.asarray(c), (count,))
+            held = self.channels[k]
+            if raw.strides[0] == 0 and (held is None or isinstance(held, tuple)):
+                first = raw[:1]
+                if abs(float(first[0])) < 1e20 and (held is None or np.array_equal(held[1], first)):
+                    self.vmin[k] = min(self.vmin[k], first[0])
+                    self.vmax[k] = max(self.vmax[k], first[0])
+                    self.channels[k] = ("constant", first.copy())
+                    continue
             if raw.dtype.kind == "f" and np.isfinite(raw).all():
                 low, high = np.float64(raw.min()), np.float64(raw.max())
             else:
@@ -181,7 +191,6 @@ class MmeStripSamples:
                 del wide
             self.vmin[k] = min(self.vmin[k], low)
             self.vmax[k] = max(self.vmax[k], high)
-            held = self.channels[k]
             if held is None or isinstance(held, tuple):
                 first = raw[:1]
                 if np.isfinite(first).all() and abs(float(first[0])) < 1e20 and np.array_equal(raw, np.broadcast_to(first, (count,))) and (held is None or np.array_equal(held[1], first)):
@@ -287,7 +296,10 @@ def mme_strip_samples(runtime, draw, state, used, rows, layout, instances, tr_na
     budget = mme_budget(runtime)
     batch = max(1, budget["strips"] // max(1, per))
     out = MmeStripSamples(len(runs), instances, len(rows), width, store)
-    seen = []
+    seen = {}
+    # Keep the vertex inputs between probes only when the complete strip
+    # fits in one batch. Larger strips retain the streaming memory bound.
+    prepared = None
     limit = budget.get("samples", 0)
     pass_key = mme_sample_pass_key(runtime, draw, used[vertices], rows, instances, density, batch) if limit > 0 else None
     replayed = 0
@@ -297,7 +309,7 @@ def mme_strip_samples(runtime, draw, state, used, rows, layout, instances, tr_na
             for name in tr_names:
                 probe.controls[name] = [value]
         runtime.material_state(probe, draw.subset)
-        if any(mme_exact_state_key(probe, reads, runtime.program) == key for reads, key in seen):
+        if any(mme_exact_state_key(probe, reads, runtime.program) in keys for reads, keys in seen.items()):
             continue
         found = mme_sample_cache.find(pass_key, probe, runtime.program) if pass_key else None
         if found is not None:
@@ -305,19 +317,24 @@ def mme_strip_samples(runtime, draw, state, used, rows, layout, instances, tr_na
             for i0, i1, world, cull, comps in mme_sample_cache.batches(entry):
                 out.put(step, i0, i1, world, cull, comps)
                 del world, cull, comps
-            seen.append((reads, mme_exact_state_key(probe, reads, runtime.program)))
+            seen.setdefault(reads, set()).add(mme_exact_state_key(probe, reads, runtime.program))
             replayed += 1
             continue
         reads = set()
         entry = [] if pass_key else None
         try:
-            mme_strip_evaluate(runtime, draw, probe, used, vertices, per, instances, batch, density, out, step, reads, entry)
+            if prepared is None and instances <= batch:
+                src = np.tile(used[vertices], instances)
+                inst = np.repeat(np.arange(instances, dtype=np.int64), per)
+                prepared = MmePassData(draw, src, inst, mme_loop_values(draw, inst, density), runtime)
+            mme_strip_evaluate(runtime, draw, probe, used, vertices, per, instances, batch, density,
+                               out, step, reads, entry, prepared)
         except BaseException:
             if entry:
                 mme_sample_cache.release(entry)
             raise
         reads = frozenset(reads)
-        seen.append((reads, mme_exact_state_key(probe, reads, runtime.program)))
+        seen.setdefault(reads, set()).add(mme_exact_state_key(probe, reads, runtime.program))
         if entry is not None:
             mme_sample_cache.commit(pass_key, reads, probe, runtime.program, entry, limit)
     if replayed:
@@ -327,12 +344,14 @@ def mme_strip_samples(runtime, draw, state, used, rows, layout, instances, tr_na
 
 # One probe state's evaluation for mme_strip_samples, batch by batch; each batch goes to the samples and, when entry is
 # a list, to the sample cache entry being collected.
-def mme_strip_evaluate(runtime, draw, probe, used, vertices, per, instances, batch, density, out, step, reads, entry):
+def mme_strip_evaluate(runtime, draw, probe, used, vertices, per, instances, batch, density, out, step, reads, entry, prepared=None):
     for i0 in range(0, instances, batch):
         i1 = min(instances, i0 + batch)
-        src = np.tile(used[vertices], i1 - i0)
-        inst = np.repeat(np.arange(i0, i1, dtype=np.int64), per)
-        data = MmePassData(draw, src, inst, mme_loop_values(draw, inst, density), runtime)
+        data = prepared
+        if data is None:
+            src = np.tile(used[vertices], i1 - i0)
+            inst = np.repeat(np.arange(i0, i1, dtype=np.int64), per)
+            data = MmePassData(draw, src, inst, mme_loop_values(draw, inst, density), runtime)
         outputs, ex = mme_run_vs(runtime, data, probe, MME_ANALYSIS_DTYPE)
         reads |= getattr(ex.env, "reads", set())
         world, cull = mme_clip_world(outputs, probe, data.count)

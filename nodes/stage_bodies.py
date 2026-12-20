@@ -108,7 +108,7 @@ def _signature(tree):
 
 
 def _wrap(stage, body):
-    original = list(stage.nodes)
+    stage.nodes.clear()
     inputs = stage.nodes.new("NodeGroupInput")
     output = stage.nodes.new("NodeGroupOutput")
     call = stage.nodes.new("GeometryNodeGroup" if stage.bl_idname == "GeometryNodeTree" else "ShaderNodeGroup")
@@ -122,8 +122,6 @@ def _wrap(stage, body):
     inputs.outputs[-1].hide = True
     for source, target in zip(call.outputs, output.inputs):
         stage.links.new(source, target)
-    for node in original:
-        stage.nodes.remove(node)
 
 
 def mme_share_stage(runtime, stage):

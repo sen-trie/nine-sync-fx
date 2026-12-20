@@ -159,17 +159,30 @@ def mme_affine_plan(runtime, draw, state, src_one, density, tr_names, instances)
         clip = np.stack([np.broadcast_to(np.asarray(c, dtype=np.float64), (data.count,)) for c in (list(position.c) + [1.0] * 4)[:4]])
         if not mme_affine_fits(clip.reshape(4, len(picked), per)[:, live], predict[("p",)], at_refs):
             return None, "the vertex shader does not move each particle by one affine transform"
+        # A failed feature set can never re-enter the intersection. Evaluate
+        # surviving channels together, keeping a separate tolerance for each.
         channels = {}
+        values = []
         for semantic, value in outputs.items():
             if semantic == "POSITION0" or not fx_is_numeric(value.t):
                 continue
             for k, comp in enumerate(value.c):
-                values = np.broadcast_to(np.asarray(comp, dtype=np.float64), (data.count,)).reshape(len(picked), per)[live]
-                channels[mme_varying_name(semantic, k)] = {g for g in MME_AFFINE_GROUPS if mme_affine_fits(values[None], predict[g], at_refs)}
-        if passing is None:
-            passing = channels
-        else:
-            passing = {name: passing.get(name, set()) & groups for name, groups in channels.items()}
+                name = mme_varying_name(semantic, k)
+                channels[name] = set(MME_AFFINE_GROUPS) if passing is None else passing.get(name, set())
+                values.append(np.broadcast_to(np.asarray(comp, dtype=np.float64), (data.count,)).reshape(len(picked), per)[live])
+        passing = channels
+        if not values:
+            continue
+        values = np.stack(values)
+        names = tuple(channels)
+        allowed = mme_affine_tolerance(values)
+        for group in MME_AFFINE_GROUPS:
+            indices = [i for i, groups in enumerate(channels.values()) if group in groups]
+            if indices:
+                fits = mme_affine_channels(values[indices], predict[group], at_refs, allowed[indices])
+                for i, ok in zip(indices, fits):
+                    if not ok:
+                        channels[names[i]].discard(group)
     if not live_any:
         return None, "no particle is ever drawn in the probe states"
     chosen = {name: next((g for g in MME_AFFINE_GROUPS if g in groups), None) for name, groups in sorted((passing or {}).items())}
@@ -184,7 +197,14 @@ def mme_affine_missing(plan, names):
 # True when values (channels x particles x vertices) are reproduced, within tolerance, from their values at
 # the reference vertices through 'predict' (vertices x refs).
 def mme_affine_fits(values, predict, at_refs):
+    return bool(mme_affine_channels(values, predict, at_refs, mme_affine_tolerance(values)).all())
+
+
+def mme_affine_tolerance(values):
+    return MME_AFFINE_TOLERANCE * np.ptp(values, axis=2) + MME_AFFINE_NOISE * np.abs(values).max(axis=2) + 1e-12
+
+
+def mme_affine_channels(values, predict, at_refs, allowed):
     rebuilt = values[:, :, at_refs] @ predict.T
-    allowed = MME_AFFINE_TOLERANCE * np.ptp(values, axis=2) + MME_AFFINE_NOISE * np.abs(values).max(axis=2) + 1e-12
     error = np.abs(rebuilt - values).max(axis=2)
-    return bool(np.isfinite(values).all() and (error <= allowed).all())
+    return np.isfinite(values).all(axis=(1, 2)) & (error <= allowed).all(axis=1)

@@ -11,7 +11,7 @@ from mathutils import Vector
 from ... import hooks
 from ...fx.errors import FxError, FxUnsupported
 from ...runtime.live_fx.analysis import DEFORM, MATERIAL, analyze
-from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, has_sphere_map, is_mmd_material
+from ...runtime.live_fx.compiler import DEFAULT_LIGHT_DIRECTION, has_sphere_map, is_mmd_material, material_toon_image
 from ...runtime.live_fx.material_morphs import model_root
 from ...runtime.live_fx.targets import AUTO, ORIGINAL, _source_image, apply, material_batch, remove, retarget
 from ...runtime.live_fx.render_policy import require_live_effect
@@ -36,39 +36,53 @@ def first_sun(scene):
     return next((obj for obj in scene.objects if obj.type == "LIGHT" and obj.data.type == "SUN"), None)
 
 
-def _material_analysis(obj, path, index):
+def _material_analysis(obj, path, index, pass_type=None):
     material = obj.material_slots[index].material if index < len(obj.material_slots) else None
     original = material.get(ORIGINAL, material) if material else None
     mmd = is_mmd_material(original)
     flags = ({"UseTexture": _source_image(original, None) is not None,
               "UseSphereMap": has_sphere_map(original), "UseToon": mmd} if original else None)
-    return analyze(path, index, material_flags=flags), mmd
+    return analyze(path, index, material_flags=flags, mmd_camera=mmd, pass_type=pass_type), mmd
 
 
-def material_camera_inputs(obj, path, slots):
+def needs_toon_fallback(plan, path, pass_type=None):
+    for mesh, slots in plan:
+        for index in slots:
+            if not 0 <= index < len(mesh.material_slots):
+                continue
+            mat = mesh.material_slots[index].material
+            if not mat or material_toon_image(mat.get(ORIGINAL, mat)):
+                continue
+            facts, _ = _material_analysis(mesh, path, index, pass_type)
+            if any(g.semantic in {"MATERIALTOONTEXTURE", "TOONCOLOR"} for g in facts.program.globals.values()):
+                return True
+    return False
+
+
+def material_camera_inputs(obj, path, slots, pass_type=None):
     inputs = set()
     for index in slots:
-        facts, mmd = _material_analysis(obj, path, index)
+        facts, mmd = _material_analysis(obj, path, index, pass_type)
         if MATERIAL in facts.targets:
             inputs.update(camera_input for camera_input in facts.camera_inputs
                           if camera_input != "WORLDVIEWPROJECTION" or mmd)
     return tuple(sorted(inputs))
 
 
-def material_supports_light_object(obj, path, slots):
+def material_supports_light_object(obj, path, slots, pass_type=None):
     for index in slots:
-        facts, _mmd = _material_analysis(obj, path, index)
+        facts, _mmd = _material_analysis(obj, path, index, pass_type)
         if MATERIAL in facts.targets and facts.uses_light_object:
             return True
     return False
 
 
-def automatic_destination(obj, path, slots):
+def automatic_destination(obj, path, slots, pass_type=None):
     # Choose from the authored passes before confirmation. A compile or
     # controller error after confirmation must not change the destination.
     candidates = []
     for index in slots or [0]:
-        facts, _mmd = _material_analysis(obj, path, index)
+        facts, _mmd = _material_analysis(obj, path, index, pass_type)
         if MATERIAL in facts.targets:
             return MATERIAL
         candidates.append(facts)
@@ -90,6 +104,10 @@ class ModelEffectOptions(EffectSetup):
     target: EnumProperty(name="Destination", default=AUTO, items=(*_TARGETS,
         (AUTO, "Automatic", "Use the standard accessory or material workflow")))
     slot: IntProperty(name="Material Slot", description="Zero-based slot index. -1 uses the active slot.", default=-1, min=-1)
+    material_pass: EnumProperty(name="MMD Pass", items=(
+        ("auto", "Automatic", "For MMD models prefer a supported camera-mode pass with self-shadow enabled"),
+        ("object", "Model Edit / Shadows Off", "Use the standard object pass, including its authored deformation"),
+    ), default="auto")
     material_scope: EnumProperty(name="Apply To", items=(
         ("ALL", "All Materials", "Apply to every populated material slot on each target mesh"),
         ("ACTIVE", "Active Slot", "Apply to the active material slot of each target mesh"),
@@ -104,10 +122,14 @@ class ModelEffectOptions(EffectSetup):
             self.material_scope = "ALL"
         return super().invoke(context, event)
 
+    def selected_pass(self):
+        return None if self.material_pass == "auto" else self.material_pass
+
     def draw_effect_options(self, context):
         layout = self.layout
         if self.target in (AUTO, MATERIAL):
             layout.prop(self, "material_scope", expand=True)
+            layout.prop(self, "material_pass")
 
     def apply_material_slots(self, context, plan, path, units, light, bindings=None, *, created_sun=None):
         from ..panels.fx_materials import configure_shared_passes
@@ -117,6 +139,13 @@ class ModelEffectOptions(EffectSetup):
         total = sum(len(slots) for _, slots in plan)
         if not total:
             raise FxUnsupported("The selected meshes have no materials to apply this effect to.")
+        toon = None
+        if getattr(self, "toon_file", ""):
+            toon = bpy.data.images.load(bpy.path.abspath(self.toon_file), check_existing=True)
+        elif getattr(self, "toon_image", ""):
+            toon = bpy.data.images.get(self.toon_image)
+            if not toon:
+                raise FxUnsupported("The selected toon image is no longer available.")
         owns_progress = mme_progress_begin(context, f"Applying {Path(path).name}", total)
         step = successes = objects = 0
         try:
@@ -133,7 +162,8 @@ class ModelEffectOptions(EffectSetup):
                         try:
                             result = apply(obj, path, MATERIAL, scene=context.scene, slot=index, units=units,
                                            light=light, force_rebuild=self.force_rebuild,
-                                           bindings=bindings, templates=templates)
+                                           pass_type=self.selected_pass(),
+                                           bindings=bindings, templates=templates, toon_fallback=toon)
                             warnings.update(result.warnings)
                             applied_slots.append(index)
                         except (FxError, OSError, RuntimeError, ValueError) as error:
@@ -170,20 +200,22 @@ class ModelEffectOptions(EffectSetup):
         bindings = {**self.controller_objects(context.scene), **(bindings or {})} or None
         try:
             if self.preview:
-                facts = analyze(path, slot if destination == MATERIAL else 0,
-                                destination=destination if destination in (MATERIAL, DEFORM) else None)
+                if destination == MATERIAL and obj is not None:
+                    facts, _ = _material_analysis(obj, path, slot, self.selected_pass())
+                else:
+                    facts = analyze(path, destination=DEFORM if destination == DEFORM else None)
                 targets = facts.targets
                 found = "Candidates: " + ", ".join(targets) if targets else "No supported FX destination"
                 if not context.scene.camera and destination == MATERIAL:
-                    camera_inputs = material_camera_inputs(obj, path, self.selected_slots(obj))
+                    camera_inputs = material_camera_inputs(obj, path, self.selected_slots(obj), self.selected_pass())
                     if camera_inputs:
                         found += " | Active scene camera may be required: " + ", ".join(camera_inputs)
                 if facts.controller_refs:
                     found += " | Controllers " + ", ".join(f"{name} / {item}" for _, name, item, _ in facts.controller_refs)
                 self.report({"INFO"}, " | ".join((found, *facts.problems)))
                 return {"CANCELLED"}
-            if destination != MATERIAL:
-                require_live_effect(path)
+            # Explicit mesh deformation validates just the vertex inputs in
+            # analyze(). AUTO still checks the whole effect before falling back.
             light = light_object or context.scene.objects.get(self.light)
             if self.light and light is None:
                 raise FxUnsupported(f"Light direction source {self.light!r} is outside this scene.")
@@ -231,6 +263,9 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                                       description="Add a new Sun and bind it as this material effect's MMD light source",
                                       options={"SKIP_SAVE"})
     material_light_available: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    toon_notice: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    toon_image: StringProperty(name="Toon Image", options={"SKIP_SAVE"})
+    toon_file: StringProperty(name="Toon File", subtype="FILE_PATH", options={"SKIP_SAVE"})
     confirmed_destination: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_object: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slot: IntProperty(options={"HIDDEN", "SKIP_SAVE"}, default=-1)
@@ -306,6 +341,15 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.layout.label(text=f"{path} will add mesh deformation.")
             if destination == MATERIAL:
                 self.draw_meshes(context)
+                self.layout.prop(self, "material_pass")
+                if self.toon_notice:
+                    box = self.layout.box()
+                    box.label(text="Toon texture missing on some materials", icon="INFO")
+                    box.label(text="Choose a fallback image or file. Existing toon textures stay unchanged.")
+                    if not self.toon_file:
+                        box.prop_search(self, "toon_image", bpy.data, "images")
+                    if not self.toon_image:
+                        box.prop(self, "toon_file")
             else:
                 self.layout.label(text=self.confirmed_object, icon="OBJECT_DATA")
             if self.camera_notice and context.scene.camera is None:
@@ -348,9 +392,10 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
 
     def material_confirmation_options(self):
         options = {field: getattr(self, field) for field in (
-            "filepath", "units", "light", "slot", "material_scope", "force_rebuild", "confirmed_destination",
+            "filepath", "units", "light", "slot", "material_scope", "material_pass", "force_rebuild", "confirmed_destination",
             "confirmed_object", "confirmed_slot", "object_scope", "picker_meshes", "confirmed_slots",
             "confirmation_deadline", "create_material_sun",
+            "toon_image", "toon_file",
             "material_light_available", "needs_sun", "create_sun", "camera_notice",
         )}
         options["setup_bindings"] = [{"name": item.name, "object": item.object} for item in self.setup_bindings]
@@ -395,12 +440,12 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                     # The active slot can be empty or excluded by a subset
                     # while a different selected mesh has a material match.
                     if len(plan) > 1 and any(
-                            MATERIAL in _material_analysis(mesh, path, index)[0].targets
+                            MATERIAL in _material_analysis(mesh, path, index, self.selected_pass())[0].targets
                             for mesh, indices in plan for index in indices
                             if 0 <= index < len(mesh.material_slots) and mesh.material_slots[index].material):
                         destination = MATERIAL
                     else:
-                        destination = automatic_destination(obj, path, self.selected_slots(obj))
+                        destination = automatic_destination(obj, path, self.selected_slots(obj), self.selected_pass())
             show_confirmation = not confirmed and not bpy.app.background and not self.preview
             if destination != MATERIAL:
                 plan = []
@@ -411,13 +456,14 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             material_light = (
                 destination == MATERIAL and not self.preview and not self.light
                 and (show_confirmation or self.create_material_sun) and any(
-                    material_supports_light_object(mesh, path, slots) for mesh, slots in plan)
+                    material_supports_light_object(mesh, path, slots, self.selected_pass()) for mesh, slots in plan)
             )
             if show_confirmation:
+                self.toon_notice = destination == MATERIAL and needs_toon_fallback(plan, path, self.selected_pass())
                 self.material_light_available = material_light
                 self.confirmed_slots = self.slot_signature(plan)
                 self.camera_notice = not context.scene.camera and any(
-                    material_camera_inputs(mesh, path, slots) for mesh, slots in plan)
+                    material_camera_inputs(mesh, path, slots, self.selected_pass()) for mesh, slots in plan)
                 self.prepare_effect_setup(context, path)
                 self.needs_sun = requires_sun(path, destination)
                 self.confirmed_destination = destination

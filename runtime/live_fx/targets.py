@@ -14,7 +14,7 @@ from ...fx.errors import FxUnsupported
 from ...nodes.core_library import group_batch
 from ...nodes.material_compile import mme_tree_signature
 from ...nodes.library_store import mme_group_closure
-from .analysis import DEFORM, MATERIAL, analyze
+from .analysis import DEFORM, MATERIAL, analyze, transparent_pass
 from .compiler import (
     DEFAULT_LIGHT_DIRECTION, LIGHT_ATTRIBUTES, LIGHT_INPUTS, LIGHT_VECTOR, MANUAL_LIGHT,
     bind_light_attribute, light_inputs,
@@ -24,11 +24,12 @@ from .controllers import binding_diagnostics, retarget as retarget_core, saved_b
 from .images import batch_signatures, discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
 from .material_templates import MaterialTemplate, template_inputs
-from .vertex_batch import edits, prepare_edit, refresh, sync_layout
+from . import material_fallback, material_layout, material_scenes
+from .vertex_batch import ORIGINAL_STAGE, edits, prepare_edit, refresh, sync_layout
 from .node_library import discard_groups, owned_children
 from .scene_inputs import LIGHT_AUTO, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction
 from .vertex import (
-    VERTEX_CORE, VERTEX_NAMESPACE, stage as vertex_stage, locate as vertex_node,
+    VERTEX_CORE, VERTEX_NAMESPACE, VERTEX_NODE, stage as vertex_stage, locate as vertex_node,
     install as install_vertex, uninstall as uninstall_vertex, uninstall_slots, slot_label, slot_selector,
 )
 
@@ -40,7 +41,7 @@ CORE_NODE = "ninesync_fx_core_node"
 STAGE_NODE = "ninesync_fx_edit_node"
 SOURCE = "ninesync_fx_source"
 SIGNATURE = "ninesync_fx_signature"
-PROFILE = 34
+PROFILE = 39
 AUTO = "AUTO"
 
 
@@ -85,7 +86,7 @@ def _core_node(tree, token):
 
 def _socket_fields(tree, *, legacy_material=False):
     return tuple((item.in_out, item.name, item.socket_type) for item in tree.interface.items_tree
-                 if item.item_type == "SOCKET" and not (
+                 if item.item_type == "SOCKET" and item.socket_type != "NodeSocketClosure" and not (
                      legacy_material and item.in_out == "OUTPUT" and item.name == "Scene Lighting Surface"
                      and item.socket_type == "NodeSocketShader"))
 
@@ -95,7 +96,8 @@ def _swap_core(wrapper, node, new, *, legacy_material=False):
     if _socket_fields(old, legacy_material=legacy_material) != _socket_fields(new):
         raise FxUnsupported("The FX input/output interface changed. The existing effect was kept.")
     defaults = {s.name: s.default_value for s in node.inputs if s.type == "VALUE"}
-    incoming = [(link.from_socket, link.to_socket.name) for link in wrapper.links if link.to_node == node]
+    incoming = [(link.from_socket, link.to_socket.name) for link in wrapper.links
+                if link.to_node == node]
     outgoing = [(link.from_socket.name, link.to_socket) for link in wrapper.links if link.from_node == node]
 
     def install(group):
@@ -103,7 +105,7 @@ def _swap_core(wrapper, node, new, *, legacy_material=False):
         for name, value in defaults.items():
             node.inputs[name].default_value = value
         for source, name in incoming:
-            if not any(link.from_socket == source for link in node.inputs[name].links):
+            if name in node.inputs and not any(link.from_socket == source for link in node.inputs[name].links):
                 wrapper.links.new(source, node.inputs[name])
         for name, dest in outgoing:
             if name in node.outputs and not any(link.to_socket == dest for link in node.outputs[name].links):
@@ -125,16 +127,50 @@ def _free(collection, block):
         discard_unused()
 
 
+def _upstream(socket):
+    """Follow only direct, enabled links and reroutes."""
+    seen = set()
+    while socket and socket not in seen:
+        seen.add(socket)
+        links = socket.links
+        if len(links) != 1 or not links[0].is_valid or links[0].is_muted:
+            return None
+        source = links[0].from_socket
+        node = source.node
+        if node.mute:
+            return None
+        if node.type != "REROUTE":
+            return source
+        socket = node.inputs[0]
+    return None
+
+
+def _surface_image(output):
+    surface = _upstream(output.inputs.get("Surface"))
+    if not surface:
+        return None
+    shader = surface.node
+    port = {"BSDF_PRINCIPLED": "Base Color", "BSDF_DIFFUSE": "Color", "EMISSION": "Color"}.get(shader.type)
+    color = _upstream(shader.inputs.get(port)) if port else None
+    if (color and color.node.type == "TEX_IMAGE" and color.identifier == "Color"
+            and color.node.name not in {"mmd_toon_tex", "mmd_sphere_tex"}):
+        return color.node.image
+    return None
+
+
 def _source_image(material, explicit):
     if explicit is not None:
         return explicit
     if not material.node_tree:
         return None
-    nodes = material.node_tree.nodes
-    base = nodes.get("mmd_base_tex")
+    tree = material.node_tree
+    base = tree.nodes.get("mmd_base_tex")
     if base and base.type == "TEX_IMAGE":
         return base.image
-    images = {node.image for node in nodes if node.type == "TEX_IMAGE" and node.image}
+    # An isolated image may be a mask, normal map or unused artist reference.
+    # The generated surface is shared, so renderer-specific outputs must agree.
+    outputs = {tree.get_output_node(target) for target in ("ALL", "EEVEE", "CYCLES")}
+    images = {_surface_image(output) for output in outputs if output}
     return next(iter(images)) if len(images) == 1 else None
 
 
@@ -174,14 +210,17 @@ def _reconcile_slot(obj, material, index):
 _slot_warnings = {}
 
 
-def reconcile_slots(objects):
+def reconcile_slots(objects, *, render=False):
     """Repair moved overrides without recompiling or replacing user shader nodes."""
     for obj in objects:
         if obj.type != "MESH" or obj.library or obj.override_library or obj.mode != "OBJECT":
             continue
+        if material_fallback.sync(obj, render=render):
+            continue
         warnings = set()
         try:
-            changed = sync_layout(obj) or obj.session_uid in _slot_warnings
+            # The render callback only repairs slot bindings and visibility.
+            changed = not render and (sync_layout(obj) or obj.session_uid in _slot_warnings)
         except FxUnsupported as error:
             log.warning("Cannot restore FX on %s: %s", obj.name, error)
             continue
@@ -202,6 +241,22 @@ def reconcile_slots(objects):
             _slot_warnings.pop(obj.session_uid, None)
             if changed:
                 refresh(obj)
+
+
+def _material_token(obj, slot):
+    # A moved or temporarily detached material can still own its old slot ID.
+    occupied = {m.get(TOKEN) for m in bpy.data.materials if m.get(OWNER) == obj}
+    modifier = vertex_stage(obj)
+    if modifier:
+        root = modifier.node_group
+        occupied.update(n.get(VERTEX_NODE) for n in root.get(ORIGINAL_STAGE, root).nodes)
+    index = 0
+    while True:
+        token = digest(("material", obj.name_full, slot, index))
+        if (token not in occupied and "nsfx_light_" + token not in obj
+                and "nsfx_light_color_" + token not in obj):
+            return token
+        index += 1
 
 
 def _validate_material(obj, slot, index):
@@ -336,7 +391,7 @@ def material_batch():
 @group_batch()
 def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, image=None, light=None,
           modifier_index=None, force_rebuild=False, interpolate_vertices=None, pass_type=None, pass_context=None,
-          templates=None):
+          templates=None, toon_fallback=None):
     """Apply one target. Material slots and optional modifier positions are zero-based."""
     scene = scene if scene is not None else bpy.context.scene
     if target == AUTO:
@@ -356,6 +411,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     original = selected_slot = existing = wrapper = None
     explicit_image = image
     if target == MATERIAL:
+        if len(bpy.data.scenes) > 1:
+            material_scenes.ensure_owner(scene, obj)
         selected_slot = _slot(obj, slot)
         prepare_edit(obj)
         original, existing = _validate_material(obj, selected_slot, slot)
@@ -390,7 +447,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                  "UseSphereMap": has_sphere_map(original),
                  "UseToon": is_mmd_material(original)}
     facts = analyze(path, slot if target == MATERIAL else 0, material_flags=flags,
-                    pass_type=pass_type, pass_context=pass_context, destination=target)
+                    pass_type=pass_type, pass_context=pass_context, destination=target,
+                    mmd_camera=target == MATERIAL and is_mmd_material(original))
     if target == DEFORM:
         for material_slot in obj.material_slots:
             material = material_slot.material
@@ -407,11 +465,19 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             else "No single supported object pixel shader.")
         raise FxUnsupported(reason)
     owner = existing if target == MATERIAL else wrapper
-    token = owner[TOKEN] if owner else uuid4().hex
+    token = owner[TOKEN] if owner else (_material_token(obj, slot) if target == MATERIAL else uuid4().hex)
     node = _core_node(wrapper, token) if existing else None
     old = node.node_tree if node else None
+    if target == MATERIAL and (toon_fallback or (old and "ninesync_fx_toon_fallback" in old)):
+        from .compiler import material_toon_image
+        if material_toon_image(original):
+            toon_fallback = None
+        elif toon_fallback is None and old and old.get(SOURCE) == str(facts.path):
+            toon_fallback = old.get("ninesync_fx_toon_fallback")
     old_vertex = old.get(VERTEX_CORE) if old else None
-    old_attributes = [old.get(name) for name in LIGHT_ATTRIBUTES] if old else []
+    old_attributes = {old[name] for name in LIGHT_ATTRIBUTES if name in old} if old else set()
+    old_light = old.get("ninesync_fx_light") if old else None
+    bound_attributes = set()
     vertex_wrapper = vertex_group_node = None
     if old_vertex:
         vertex_wrapper, vertex_group_node = vertex_node(obj, token)
@@ -422,8 +488,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         stage = vertex_stage(obj)
         if obj.modifiers.find(stage.name) != len(obj.modifiers) - 1:
             raise FxUnsupported("Place the material vertex-input stage after the model's other modifiers.")
-    if existing and ((target == MATERIAL and (existing.users - int(existing.use_fake_user) > 1))
-                     or (target == DEFORM and wrapper.users > 1)):
+    if existing and target == DEFORM and wrapper.users > 1:
         raise FxUnsupported("The FX output is shared. Make its destination independent before updating.")
     used_bindings = saved_bindings(old) if old else {}
     if old_vertex:
@@ -445,14 +510,18 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             if texture.type == "TEX_IMAGE" and texture.image:
                 source_images.append((texture.name, texture.image, tuple(texture.image.size),
                                       texture.image.colorspace_settings.name))
+    if toon_fallback:
+        validate_base_image(toon_fallback)
+        source_images.append(("toon fallback", toon_fallback, tuple(toon_fallback.size),
+                              toon_fallback.colorspace_settings.name))
     interpolation = target == MATERIAL and (is_mmd_material(original) if interpolate_vertices is None else interpolate_vertices)
     if facts.loops and target == MATERIAL and not interpolation:
         raise FxUnsupported("Material instance loops require the vertex interpolation stage.")
     morphs = morph_signature(obj, original)
-    signature = digest([PROFILE, bpy.app.version, facts.signature, facts.technique.name, pass_type, flags, sphere_mode, source_images,
+    signature = digest([PROFILE, bpy.app.version, scene.camera.data.type if scene.camera else None,
+                        facts.signature, facts.technique.name, pass_type, flags, sphere_mode, source_images,
                         pass_context.signature if pass_context else None,
                         morphs, interpolation, tuple(image.size) if image else (),
-                        scene.render.engine if target == MATERIAL and facts.texture_writers else None,
                         target, slot if target == MATERIAL else 0,
                         units, tuple(layer.name for layer in obj.data.uv_layers), colors.name if colors else ""])
     if old and old.get(SIGNATURE) == signature and not force_rebuild and not bindings:
@@ -463,7 +532,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 and old.get("ninesync_fx_image") == image
                 and old.get("ninesync_fx_light") == light
                 and old.get("ninesync_fx_camera") == scene.camera and not messages
-                and views_current([old] + ([old_vertex] if old_vertex else []), scene)):
+                and views_current([old] + ([old_vertex] if old_vertex else []), scene,
+                                  samplers=wrapper if target == MATERIAL else None)):
             if old.get("ninesync_fx_samples_base"):
                 validate_base_image(image)
             warnings = tuple(filter(None, old.get("ninesync_fx_warnings", "").splitlines()))
@@ -473,10 +543,15 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     if (templates is not None and batch_signatures.get() is not None and interpolation
             and not existing and not force_rebuild
             and not explicit_image and not used_bindings and not pass_context and not facts.controller_refs
-            and not facts.texture_writers and not facts.loops and flags["UseToon"] and original.node_tree
+            and not facts.loops and flags["UseToon"] and original.node_tree
             and morphs == digest([])):
-        template_key, images = template_inputs(facts, obj, scene, light, units, flags, sphere_mode, original, image)
+        template_key, images = template_inputs(facts, obj, scene, light, units, flags, sphere_mode, original, image,
+                                               toon_fallback=toon_fallback)
         template = templates.get(template_key)
+        if template and template.sampler:
+            sampler = template.buffer_for(facts, scene, image)
+            if sampler is None:
+                template = None
 
     kind = "ShaderNodeTree" if target == MATERIAL else "GeometryNodeTree"
     prior_groups = set(bpy.data.node_groups) if batch_signatures.get() is None else None
@@ -509,11 +584,16 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 raise FxUnsupported("Place the material vertex-input stage after the model's other modifiers.")
             vertex[VERTEX_NAMESPACE] = stage.node_group[VERTEX_NAMESPACE] if stage else token
         if template:
+            if template.sampler:
+                core.nodes[template.sampler].node_tree = sampler
             warnings = template.bind(core, vertex, original, light_material, images, slot)
         else:
             warnings = compile_core(core, target, facts, obj, scene, original, image, used_bindings, units, light,
                                     vertex_tree=vertex, attribute_prefix="nsfx_" + vertex[VERTEX_NAMESPACE] + "_" if vertex else None,
-                                    vertex_slot=slot, pass_context=pass_context, light_material=light_material)
+                                    vertex_slot=slot, pass_context=pass_context, light_material=light_material,
+                                    toon_fallback=toon_fallback)
+            if toon_fallback:
+                core["ninesync_fx_toon_fallback"] = toon_fallback
         if (vertex and not vertex.get("ninesync_fx_vertex_attributes")
                 and not vertex.get("ninesync_fx_vertex_deforms") and not vertex.get("ninesync_fx_instance_loops")):
             _free(bpy.data.node_groups, vertex)
@@ -536,6 +616,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         if target == MATERIAL:
             core["ninesync_fx_units"] = units
             core["ninesync_fx_live_light"] = True
+            if "ninesync_fx_point_sphere" not in core:
+                core["ninesync_fx_point_sphere"] = False
             if explicit_image:
                 core["ninesync_fx_explicit_image"] = explicit_image
         if scene.camera:
@@ -555,11 +637,15 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             if attribute in core:
                 key = core[attribute]
                 if any(getattr(n, "attribute_name", None) == key for n in core.nodes):
+                    bound_attributes.add(key)
                     bind_light_attribute(obj, key, light_material, light)
                 else:
                     del core[attribute]
-        if target == MATERIAL and not template:
-            core[LIGHT_INPUTS] = " ".join(sorted(light_inputs(core, vertex)))
+        if target == MATERIAL:
+            samplers = material_layout.prepare(core, original, image)
+            if not template:
+                core[LIGHT_INPUTS] = " ".join(sorted(light_inputs(core, vertex)))
+            material_layout.layout(core)
         if vertex:
             if old_vertex:
                 _swap_core(vertex_wrapper, vertex_group_node, vertex)
@@ -583,15 +669,37 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             stage = vertex_stage(obj)
             if stage and modifier_index is None:
                 obj.modifiers.move(obj.modifiers.find(existing.name), obj.modifiers.find(stage.name))
+        if target == MATERIAL:
+            tree = existing.node_tree
+            material_layout.attach(tree, _core_node(tree, token), samplers)
+            if transparent_pass(facts.shader_pass.states) and not (pass_context and pass_context.screen):
+                if "ninesync_fx_prior_blend" not in existing:
+                    existing["ninesync_fx_prior_blend"] = existing.surface_render_method
+                existing.surface_render_method = "BLENDED"
+            elif "ninesync_fx_prior_blend" in existing:
+                existing.surface_render_method = existing["ninesync_fx_prior_blend"]
+                del existing["ninesync_fx_prior_blend"]
+            cull = facts.shader_pass.states.get("cullmode")
+            if cull is not None:
+                existing.use_backface_culling = str(cull).strip().lower() in ("ccw", "3")
+                existing["ninesync_fx_cull_override"] = True
+            elif existing.get("ninesync_fx_cull_override") or existing.get("ninesync_fx_two_sided"):
+                existing.use_backface_culling = original.use_backface_culling
+                if "ninesync_fx_cull_override" in existing:
+                    del existing["ninesync_fx_cull_override"]
+            if "ninesync_fx_two_sided" in existing:
+                del existing["ninesync_fx_two_sided"]
         if old_vertex and not vertex:
             uninstall_vertex(obj, token)
         if old_vertex:
             _free(bpy.data.node_groups, old_vertex)
-        for key in old_attributes:
+        for key in old_attributes - bound_attributes:
             remove_light_attribute(obj, key)
     except Exception:
-        for attribute in LIGHT_ATTRIBUTES:
-            remove_light_attribute(obj, core.get(attribute))
+        for key in bound_attributes - old_attributes:
+            remove_light_attribute(obj, key)
+        for key in bound_attributes & old_attributes:
+            bind_light_attribute(obj, key, light_material, old_light)
         if inserted:
             uninstall_vertex(obj, token)
         if swapped:
@@ -609,7 +717,11 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             discard_groups(set(bpy.data.node_groups) - prior_groups)
             discard_unused()
     if template_key is not None and template_key not in templates:
-        templates[template_key] = MaterialTemplate.capture(core, original, existing, images, warnings)
+        templates[template_key] = MaterialTemplate.capture(core, original, existing, images, warnings, facts)
+    if target == MATERIAL:
+        material_scenes.remember_inputs(obj, existing, core)
+        if len(bpy.data.scenes) > 1 and len(obj.users_scene) > 1:
+            material_scenes.refresh_object(scene, obj)
     return Result(existing, core, "PARTIAL" if warnings else "SUPPORTED", warnings, True)
 
 
@@ -658,6 +770,8 @@ def retarget(obj, target, name, replacement, *, slot=0, scene=None):
         retarget_core(group, scene, obj, name, replacement, validate_only=True)
     for group in affected:
         retarget_core(group, scene, obj, name, replacement)
+    if target == MATERIAL:
+        material_scenes.remember_inputs(obj, destination, core)
 
 
 @edits()
@@ -698,6 +812,8 @@ def remove_materials(obj, slots, *, scene=None):
         else:
             ref.material = original
     uninstall_slots(obj, vertices)
+    for material in materials:
+        material_scenes.forget_inputs(obj, material)
     for core in cores:
         for attribute in LIGHT_ATTRIBUTES:
             remove_light_attribute(obj, core.get(attribute))

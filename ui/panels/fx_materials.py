@@ -13,10 +13,9 @@ from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
 from ...runtime.live_fx.analysis import MATERIAL
 from ...runtime.live_fx.compiler import (
-    DEFAULT_LIGHT_DIRECTION, LIGHT_ATTRIBUTES, LIGHT_INPUTS, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT,
-    bind_light_attribute, light_inputs, material_light_source,
+    DEFAULT_LIGHT_DIRECTION, LIGHT_INPUTS, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, light_inputs,
 )
-from ...runtime.live_fx.controllers import wire
+from ...runtime.live_fx.material_scenes import bind_light
 from ...runtime.live_fx.scene_inputs import (
     LIGHT_AUTO, LIGHT_LOCATION, LIGHT_ROTATION, LIGHT_TRANSFORM, light_uses_rotation, light_world_direction,
 )
@@ -152,30 +151,15 @@ def _rebuild(context, core, light, pass_type, *, obj=None, slot=None):
 def _bind_pass_light(context, index, material, core, light, *, obj=None):
     rotation = bool(light and light_uses_rotation(light, material.get(LIGHT_TRANSFORM, LIGHT_AUTO)))
     if (core.get("ninesync_fx_light") == light
-            and (light is None or core.get("ninesync_fx_uses_light_rotation") == rotation)):
+            and ("ninesync_fx_uses_light_rotation" not in core if light is None
+                 else core.get("ninesync_fx_uses_light_rotation") == rotation)):
         return
     if not core.get(LIVE_LIGHT):
         _rebuild(context, core, light, core.get("ninesync_fx_pass"), obj=obj, slot=index)
         return
     if light and (context.scene.objects.get(light.name) != light or light == material.get(OWNER)):
         raise FxError("Select a light source in this scene other than the shaded object.")
-    for attribute in LIGHT_ATTRIBUTES:
-        if attribute in core:
-            bind_light_attribute(material[OWNER], core[attribute], material, light)
-    for tree in (core, core.get(VERTEX_CORE)):
-        if tree:
-            for node in tree.nodes:
-                binding = node.get(LIVE_LIGHT)
-                if binding:
-                    kind, index = binding
-                    wire(node.outputs[0], material_light_source(material, light, kind, int(index)))
-    if light:
-        core["ninesync_fx_light"] = light
-        core["ninesync_fx_uses_light_rotation"] = rotation
-    else:
-        for key in ("ninesync_fx_light", "ninesync_fx_uses_light_rotation"):
-            if key in core:
-                del core[key]
+    bind_light(material, core, light)
 
 
 def _stored_direction(material, direction):

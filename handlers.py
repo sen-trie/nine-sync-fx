@@ -38,6 +38,44 @@ from .ui.relink import (
     settings_outdated,
 )
 
+_scene_cameras = {}
+_active_fx_scene = None
+
+
+def _scene_bindings(scene, *, force=False, migrate=False):
+    global _active_fx_scene
+    key = (scene.session_uid, len(bpy.data.scenes))
+    if force or migrate or key != _active_fx_scene:
+        from .runtime.live_fx.material_scenes import refresh_scene
+        _active_fx_scene = key
+        refresh_scene(scene, migrate=migrate)
+
+
+def _refresh_camera_inputs(scene, depsgraph):
+    # Switching stationary cameras changes RNA path resolution without
+    # necessarily invalidating drivers that read camera.matrix_world.
+    if not depsgraph.id_type_updated("SCENE"):
+        return
+    camera = scene.camera
+    current = camera.session_uid if camera else None
+    previous = _scene_cameras.get(scene.session_uid)
+    _scene_cameras[scene.session_uid] = current
+    if previous == current:
+        return
+    bound = False
+    for tree in bpy.data.node_groups:
+        if tree.library or tree.get("ninesync_fx_scene") != scene:
+            continue
+        bound = True
+        # Full Copy builds its dependency graph before the first frame
+        # callback. Keep the current camera reachable through the FX core.
+        if camera and tree.get("ninesync_fx_camera") != camera:
+            tree["ninesync_fx_camera"] = camera
+        elif not camera and "ninesync_fx_camera" in tree:
+            del tree["ninesync_fx_camera"]
+    if camera and bound:
+        camera.update_tag(refresh={"OBJECT"})
+
 
 # Frame-change handler. A busy flag stops an update from re-entering itself, and during a bake the depsgraph
 # is updated so the bake sees the new geometry.
@@ -51,8 +89,22 @@ def mme_frame_handler(scene, depsgraph=None):
         return
     _mme_state["busy"] = True
     try:
+        _scene_bindings(scene)
+        # frame_set can consume a modifier toggle before depsgraph_update_post
+        # sees it. Only check meshes updated in this viewport evaluation.
+        if depsgraph is not None and depsgraph.mode == 'VIEWPORT' and not bpy.app.is_job_running("RENDER"):
+            from .runtime.live_fx.material_fallback import sync
+            for update in depsgraph.updates:
+                if not update.is_updated_geometry or not isinstance(update.id, bpy.types.Object):
+                    continue
+                obj = update.id.original
+                if (obj.type == 'MESH' and obj.mode == 'OBJECT' and not obj.library
+                        and not obj.override_library and obj.modifiers):
+                    # Modifier deletion is handled by slot reconciliation.
+                    # Avoid scanning unrelated meshes' materials every frame.
+                    sync(obj, check_missing=False)
         from .runtime.live_fx.controllers import revive_invalid_controls
-        revive_invalid_controls(scene)
+        revive_invalid_controls(scene, frame=True)
         updated = mme_update_scene(scene, depsgraph)
         if updated and depsgraph is not None and _mme_state.get("only") is not None:
             depsgraph.update()
@@ -71,6 +123,9 @@ def register_hooks():
 # relinks outdated settings.
 @bpy.app.handlers.persistent
 def mme_load_handler(*_args):
+    _scene_cameras.clear()
+    for scene in bpy.data.scenes:
+        _scene_bindings(scene, migrate=True)
     from .runtime.live_fx.targets import reconcile_slots
     reconcile_slots(bpy.data.objects)
     register_hooks()
@@ -105,6 +160,21 @@ def mme_load_handler(*_args):
         pass
 
 
+@bpy.app.handlers.persistent
+def mme_render_slots(scene, *_args):
+    from .runtime.live_fx.targets import reconcile_slots
+    _scene_bindings(scene, force=True)
+    reconcile_slots(scene.objects, render=True)
+
+
+@bpy.app.handlers.persistent
+def mme_viewport_slots(scene, *_args):
+    from .runtime.live_fx.material_fallback import sync
+    for obj in scene.objects:
+        if obj.type == "MESH" and not obj.library and not obj.override_library and obj.mode == "OBJECT":
+            sync(obj)
+
+
 # Depsgraph handler that notices edited effect parameters. A rebuild is queued (debounced by a timer) only
 # when a structural parameter changed;
 # with auto rebuild off the effect is only marked stale. It stays out of the way during playback, renders and
@@ -113,14 +183,20 @@ def mme_load_handler(*_args):
 def mme_param_watch(scene, depsgraph=None):
     if _mme_state["busy"] or _mme_state.get("only") is not None or depsgraph is None:
         return
-    screen = getattr(bpy.context, "screen", None)
-    if screen is not None and screen.is_animation_playing:
-        return
     if bpy.app.is_job_running("RENDER"):
         return
-    from .runtime.live_fx.targets import reconcile_slots
+    _refresh_camera_inputs(scene, depsgraph)
+    _scene_bindings(scene, force=depsgraph.id_type_updated("COLLECTION"))
     objects = [update.id.original for update in depsgraph.updates
                if isinstance(update.id, bpy.types.Object) and update.id.type == "MESH"]
+    screen = getattr(bpy.context, "screen", None)
+    if screen is not None and screen.is_animation_playing:
+        from .runtime.live_fx.material_fallback import sync
+        for obj in objects:
+            if not obj.library and not obj.override_library and obj.mode == "OBJECT":
+                sync(obj)
+        return
+    from .runtime.live_fx.targets import reconcile_slots
     reconcile_slots(objects)
     # A native bone rename can update only the affected node-tree paths,
     # without an armature update in this callback. Retry owned invalid drivers
@@ -152,9 +228,15 @@ def mme_param_watch(scene, depsgraph=None):
 
 # Removes this add-on's handlers by function name, so a reload never leaves duplicates from an older copy.
 def remove_handlers():
+    global _active_fx_scene
+    _active_fx_scene = None
+    _scene_cameras.clear()
     for handlers, name in (
         (bpy.app.handlers.frame_change_post, "mme_frame_handler"),
         (bpy.app.handlers.load_post, "mme_load_handler"),
+        (bpy.app.handlers.render_pre, "mme_render_slots"),
+        (bpy.app.handlers.render_complete, "mme_viewport_slots"),
+        (bpy.app.handlers.render_cancel, "mme_viewport_slots"),
         (bpy.app.handlers.depsgraph_update_post, "mme_param_watch"),
     ):
         for handler in [h for h in handlers if getattr(h, "__name__", "") == name]:
@@ -167,6 +249,8 @@ def startup_check():
     from .runtime.live_fx.targets import reconcile_slots
     from .ui.panels.fx_materials import initialize_shared_passes, route_mmd_material_panels
 
+    for scene in bpy.data.scenes:
+        _scene_bindings(scene, migrate=True)
     reconcile_slots(bpy.data.objects)
     route_mmd_material_panels()
     initialize_shared_passes(bpy.context)

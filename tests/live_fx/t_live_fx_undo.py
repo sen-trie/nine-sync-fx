@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import bpy
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from t_live_fx_converters import MATERIAL, TOON, add_empty, make_model, set_scene
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from live_helpers import MATERIAL, TOON, add_empty, make_model, set_scene
 import ninesync_fx
 from ninesync_fx.runtime.live_fx.targets import CORE_NODE, SOURCE, remove_materials
 from ninesync_fx.ui.operators.apply_effect import NINESYNC_FX_OT_apply_effect, material_supports_light_object

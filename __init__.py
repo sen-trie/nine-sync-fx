@@ -1,9 +1,9 @@
-ADDON_VERSION = (0, 8, 2)
+ADDON_VERSION = (0, 9, 0)
 
 bl_info = {
     "name": "NineSync: FX Importer",
     "author": "sentrie",
-    "version": (0, 8, 2),
+    "version": ADDON_VERSION,
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > NineSync",
     "description": "⑨-Sync FX: import MikuMikuDance accessories (.x) and run their MME effects (.fx) through Geometry Nodes and shader nodes. Works alone or with NineSync: PMM Bridge",
@@ -37,6 +37,8 @@ from .handlers import (
     mme_frame_handler,
     mme_load_handler,
     mme_param_watch,
+    mme_render_slots,
+    mme_viewport_slots,
     register_hooks,
     remove_handlers,
     startup_check,
@@ -141,6 +143,9 @@ def _register_all():
     remove_handlers()
     bpy.app.handlers.frame_change_post.append(mme_frame_handler)
     bpy.app.handlers.load_post.append(mme_load_handler)
+    bpy.app.handlers.render_pre.append(mme_render_slots)
+    bpy.app.handlers.render_complete.append(mme_viewport_slots)
+    bpy.app.handlers.render_cancel.append(mme_viewport_slots)
     bpy.app.handlers.depsgraph_update_post.append(mme_param_watch)
     register_hooks()
     _mme_runtimes.clear()

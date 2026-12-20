@@ -30,6 +30,11 @@ from ..common.scene_utils import current_scale
 # effect passes and the result dict reaches the sync summary; an older core gets the work done in one call and the imported
 # count as an int (API 1 as shipped). Failures never escape: they are logged and returned as a failed count with a warning.
 def post_sync_hook(ctx):
+    from ..runtime.live_fx.material_scenes import restore_rig_lights
+    try:
+        restore_rig_lights(ctx.scene)
+    except Exception:
+        log.warning("Could not restore FX sun bindings: %s", traceback.format_exc())
     if hasattr(ctx, "cancelled"):
         return guarded_steps(ctx)
     try:

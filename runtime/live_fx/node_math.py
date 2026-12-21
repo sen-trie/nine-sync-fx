@@ -307,6 +307,8 @@ def _planar_mul(B, args):
                 outputs = call(B, planar_group(type(B)), "Rotate in source plane",
                                dict(zip((name for name, _ in PLANAR_FIELDS), operands)))
                 B.cache[key] = (MmeSock(outputs["U"]), MmeSock(outputs["V"]))
+                # Preserve the exact operands for the rigid clone proof.
+                B.cache[("planar operands", *(B.key(x) for x in B.cache[key]))] = operands
             result = list(point.c)
             result[u], result[v] = B.cache[key]
             return FxValue(FLOAT4, result)

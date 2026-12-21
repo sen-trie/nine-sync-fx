@@ -162,38 +162,64 @@ def instance_selection(env, mask):
     return mask
 
 
-def translation_offsets(env, position):
-    """Prove every axis is its input plus uniform or loop-only terms."""
+def _split_offset(env, value, source):
+    """Peel only additions and subtractions of instance-uniform fields."""
     B = env.backend
-    offsets = []
-    for value, source in zip(position, env.attribute("POSITION0")):
-        terms = []
-        while B.key(value) != B.key(source):
-            if not isinstance(value, MmeSock):
-                return None
-            node = value.socket.node
-            if (node.bl_idname != "ShaderNodeMath" or node.operation not in {"ADD", "SUBTRACT"}
-                    or node.use_clamp or not node.inputs[0].is_linked):
-                return None
-            rhs = node.inputs[1]
-            delta = rhs.default_value
-            if rhs.is_linked:
-                delta = MmeSock(rhs.links[0].from_socket)
-                try:
-                    instance_selection(env, delta)
-                except FxUnsupported:
-                    return None
-            terms.append((node.operation, delta))
-            value = MmeSock(node.inputs[0].links[0].from_socket)
-        result = 0.
-        for op, delta in reversed(terms):
-            result = B.add(result, delta) if op == "ADD" else B.sub(result, delta)
-        offsets.append(B.mul(result, env.units))
-    x, y, z = offsets
-    return B.vector_of((x, z, y), force=True)
+    terms = []
+    while B.key(value) != B.key(source) and isinstance(value, MmeSock):
+        node = value.socket.node
+        if (node.bl_idname != "ShaderNodeMath" or node.operation not in {"ADD", "SUBTRACT"}
+                or node.use_clamp or not node.inputs[0].is_linked):
+            break
+        rhs = node.inputs[1]
+        delta = instance_selection(env, MmeSock(rhs.links[0].from_socket)) if rhs.is_linked else rhs.default_value
+        terms.append((node.operation, delta))
+        value = MmeSock(node.inputs[0].links[0].from_socket)
+    result = 0.
+    for op, delta in reversed(terms):
+        result = B.add(result, delta) if op == "ADD" else B.sub(result, delta)
+    return value, result
 
 
-def duplicate(env, geometry, *, offsets=None):
+def instance_transform(env, position):
+    """Prove a translation or a rigid XZ rotation about a possibly moving pivot."""
+    B = env.backend
+    x, y, z = env.attribute("POSITION0")[:3]
+    try:
+        (u, dx), (height, dy), (v, dz) = [
+            _split_offset(env, value, source) for value, source in zip(position, (x, y, z))]
+        if B.key(height) != B.key(y):
+            return None
+        rotation = None
+        if B.key(u) != B.key(x) or B.key(v) != B.key(z):
+            operands = B.cache.get(("planar operands", B.key(u), B.key(v)))
+            if not operands:
+                return None
+            a, b, c, s, neg_s, c2 = operands
+            ax, ox = _split_offset(env, a, x)
+            bz, oz = _split_offset(env, b, z)
+            if B.key(ax) != B.key(x) or B.key(bz) != B.key(z):
+                return None
+            if B.key(c) != B.key(c2) or B.key(neg_s) != B.key(B.neg(s)):
+                return None
+            cos, sin = c.socket.node, s.socket.node
+            if any(node.bl_idname != "ShaderNodeMath" or node.operation != op or node.use_clamp
+                   or not node.inputs[0].is_linked for node, op in ((cos, "COSINE"), (sin, "SINE"))):
+                return None
+            angle = cos.inputs[0].links[0].from_socket
+            if angle != sin.inputs[0].links[0].from_socket:
+                return None
+            instance_selection(env, MmeSock(angle))
+            # Blender swaps MMD Y and Z. Rotate the pre-translation as well as the mesh.
+            rotation = B.vector_of((0., 0., B.neg(MmeSock(angle))), force=True)
+            dx = B.add(dx, B.add(B.mul(ox, c), B.mul(oz, s)))
+            dz = B.add(dz, B.add(B.mul(ox, neg_s), B.mul(oz, c)))
+        return B.vector_of([B.mul(t, env.units) for t in (dx, dz, dy)], force=True), rotation
+    except FxUnsupported:
+        return None
+
+
+def duplicate(env, geometry, *, offsets=None, rotation=None):
     B = env.backend
     _variables, count, name = loop_fields(env)
     if count is None:
@@ -211,13 +237,17 @@ def duplicate(env, geometry, *, offsets=None):
         B.links.new(offsets.socket, move.inputs["Position"])
         points_output = move.outputs["Geometry"]
     instance = B.new("GeometryNodeInstanceOnPoints")
+    if rotation is not None:
+        euler = B.new("FunctionNodeEulerToRotation")
+        B.links.new(rotation.socket, euler.inputs[0])
+        B.links.new(euler.outputs[0], instance.inputs["Rotation"])
     if hasattr(env, "instance_selection"):
         B.feed(instance.inputs["Selection"], env.instance_selection)
     B.links.new(points_output, instance.inputs["Points"])
     B.links.new(geometry.socket, instance.inputs["Instance"])
     if offsets is not None:
         B.tree["ninesync_fx_instance_loops"] = True
-        env.warnings.add("Large translated clone sets remain instances. Realize them before mesh-only edits.")
+        env.warnings.add("Large clone sets remain instances. Realize them before mesh-only edits.")
         return MmeSock(instance.outputs["Instances"])
     realize = B.new("GeometryNodeRealizeInstances")
     B.links.new(instance.outputs[0], realize.inputs[0])

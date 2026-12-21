@@ -3,6 +3,7 @@
 import json
 from array import array
 from dataclasses import dataclass
+from uuid import uuid4
 
 from ...fx.errors import FxUnsupported
 
@@ -292,6 +293,59 @@ def wire_time(socket, scene):
     driver.expression = "frame * base / fps"
 
 
+def accessory_attributes(core):
+    return set(json.loads(core.get("ninesync_fx_accessory_attributes", "[]")))
+
+
+def remove_accessory_attributes(obj, keys):
+    for key in keys:
+        if key.startswith("nsfx_ctrl_") and len(key) == 42 and key in obj:
+            obj.driver_remove(f'["{key}"]')
+            del obj[key]
+
+
+def _drive_attribute(obj, node, source):
+    path = f'["{node.attribute_name}"]'
+    obj.driver_remove(path)
+    driver = obj.driver_add(path).driver
+    wire_expression(driver, DriverExpression((("value", source),), f"value * {source.scale!r}"))
+    if source.path == "rotation_euler" or source.transform == "ROT":
+        node[CONTROL_ROTATION_MODE] = source.id.rotation_mode
+
+
+def bind_accessory_attributes(obj, core, scene, created):
+    """Move accessory transforms off shader sockets so dragging does not recompile EEVEE materials."""
+    inputs = []
+    for global_name, name, item, size, nodes, *_ in json.loads(core.get(CONTROL_DATA, "[]")):
+        if not name.lower().endswith(".x") or item.lower() not in {"xyz", "rxyz", "si"}:
+            continue
+        target = core[CONTROL_REF + global_name]
+        _, sources = resolve(scene, obj, name, item, size, {name: target}, core["ninesync_fx_units"])
+        inputs.extend((core.nodes[n], source) for n, source in zip(nodes, sources)
+                      if n and isinstance(source, DriverSource))
+    if not inputs:
+        return
+    outgoing = {}
+    for link in core.links:
+        outgoing.setdefault(link.from_node, []).append(link.to_socket)
+    for old, source in inputs:
+        key = "nsfx_ctrl_" + uuid4().hex
+        created.add(key)
+        obj[key] = 0.0
+        node = core.nodes.new("ShaderNodeAttribute")
+        node.attribute_type = "OBJECT"
+        node.attribute_name = key
+        node.label = old.label
+        _drive_attribute(obj, node, source)
+        for socket in outgoing.get(old, ()):
+            core.links.new(node.outputs["Fac"], socket)
+        name = old.name
+        old.outputs[0].driver_remove("default_value")
+        core.nodes.remove(old)
+        node.name = name
+    core["ninesync_fx_accessory_attributes"] = json.dumps(sorted(created))
+
+
 def saved_bindings(core):
     bindings = {}
     for global_name, name, *_ in json.loads(core.get(CONTROL_DATA, "[]")):
@@ -301,7 +355,7 @@ def saved_bindings(core):
     return bindings
 
 
-def binding_diagnostics(core, scene, *, include_stored=True):
+def binding_diagnostics(core, scene, *, include_stored=True, obj=None):
     messages = []
     for global_name, item in json.loads(core.get(CONTROL_ABSENT_MORPHS, "[]")):
         target = core.get(CONTROL_REF + global_name)
@@ -351,7 +405,11 @@ def binding_diagnostics(core, scene, *, include_stored=True):
                         matrix, (v for row in bone.matrix_local for v in row))):
                     messages.append(f"{global_name}: controller bone {item!r} rest pose changed; rebuild the effect.")
                     break
-            curve = curves.get(node.outputs[0].path_from_id("default_value")) if node else None
+            if node and node.type == "ATTRIBUTE":
+                curve = (obj.animation_data.drivers.find(f'["{node.attribute_name}"]')
+                         if obj and obj.animation_data else None)
+            else:
+                curve = curves.get(node.outputs[0].path_from_id("default_value")) if node else None
             variables = curve.driver.variables if curve else ()
             if not variables or not all(_valid_variable(variable.targets[0], scene) for variable in variables):
                 messages.append(f"{global_name}: stored controller item {item!r} is unavailable.")
@@ -443,6 +501,11 @@ def retarget(core, scene, obj, name, replacement, *, validate_only=False):
             base, dims = metadata if metadata else ("f", None)
             target, sources = resolve(scene, obj, ref, item, size, {name: replacement}, core["ninesync_fx_units"],
                                       base=base, dims=dims)
+            for n in filter(None, nodes):
+                node = core.nodes[n]
+                if node.type == "ATTRIBUTE" and (node.attribute_name not in accessory_attributes(core)
+                                                  or node.attribute_name not in obj):
+                    raise FxUnsupported("Controller attribute changed. Rebuild the effect.")
             plans.append((global_name, target, [(core.nodes[n].outputs[0], src)
                                                  for n, src in zip(nodes, sources) if n]))
     if not plans:
@@ -451,5 +514,8 @@ def retarget(core, scene, obj, name, replacement, *, validate_only=False):
         return
     for global_name, target, sockets in plans:
         for socket, source in sockets:
-            wire(socket, source)
+            if socket.node.type == "ATTRIBUTE":
+                _drive_attribute(obj, socket.node, source)
+            else:
+                wire(socket, source)
         core[CONTROL_REF + global_name] = target

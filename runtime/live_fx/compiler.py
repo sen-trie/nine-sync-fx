@@ -1175,6 +1175,23 @@ class ModelInputs:
             surviving = [n if tree.nodes.get(n) else None for n in nodes]
             if not any(surviving):
                 continue
+            # ScaleL-style controllers add optional per-model offsets to an external bone.
+            # Require the matching live controller channel so ordinary missing bones still fail.
+            paired = self.controls.get(global_name.removesuffix("_Self") + "_Ctrl")
+            optional_offset = (
+                self.recover_position and name == "(self)" and global_name.endswith("_Self")
+                and t == ("f", (3,)) and paired and paired[1] == item and paired[3] == t
+                and paired[0].lower().endswith((".pmx", ".pmd"))
+                and any(tree.nodes.get(n) for n in paired[2])
+            )
+            if optional_offset:
+                from .controllers import _bone
+                if _bone(self.obj.find_armature(), item) is None:
+                    for node_name in surviving:
+                        if node_name:
+                            self.pending[node_name] = 0.0
+                    self.warnings.add(f"Using {paired[0]} without optional model offset {item!r}.")
+                    continue
             target, sources = resolve(self.scene, self.obj, name, item, len(nodes), self.bindings, self.units,
                                       base=t[0], dims=t[1],
                                       offscreen_owner=self.pass_context.owner if self.pass_context else None)
@@ -1372,12 +1389,18 @@ def _geometry(B, env, analysis, *, allow_instances=False):
     x, y, z = position.c[:3]
     mesh = B.new_input("Geometry", "NodeSocketGeometry", "Geometry")
     if allow_instances and env.recover_position and ex.cull_mask is None:
-        from .instances import duplicate, translation_offsets
-        offsets = translation_offsets(env, (x, y, z))
-        if offsets is not None:
-            output = duplicate(env, mesh, offsets=offsets)
+        from .instances import duplicate, instance_transform
+        transform = instance_transform(env, (x, y, z))
+        if transform is not None:
+            output = duplicate(env, mesh, offsets=transform[0], rotation=transform[1])
             B.finish([("Geometry", output, "NodeSocketGeometry")])
             return
+    if analysis.loops:
+        from math import prod
+        copies = prod(loop[1] for loop in analysis.loops)
+        if copies * len(env.obj.data.vertices) >= 10_000_000:
+            raise FxUnsupported(f"Realizing {copies:,} copies would create at least 10 million vertices. "
+                                "Reduce the clone count or use a lower-resolution mesh.")
     node = B.new("GeometryNodeSetPosition")
     normal_nodes = [item for item in B.nodes if item.bl_idname == "GeometryNodeInputNormal"]
     capture = B.new("GeometryNodeCaptureAttribute")
@@ -1432,6 +1455,46 @@ def _geometry(B, env, analysis, *, allow_instances=False):
     if cull is not None:
         output = discard_culled(B, output, mask)
     B.finish([("Geometry", output, "NodeSocketGeometry")])
+
+
+def deformation_uses_sun(analysis, obj, scene, material, image, units):
+    """Trace light inputs through the same output pruning used by deformation."""
+    from .node_library import discard_groups
+
+    if DEFORM not in analysis.targets or not analysis.shader_pass:
+        return False
+    names = fx_vs_globals(analysis.program, [analysis.shader_pass], stages=("vs",))
+    directions = {name for name, g in analysis.program.globals.items() if name in names
+                  and (fx_classify_global(g, analysis.program) or ())[:2] == ("direction", "light")}
+    if not directions:
+        return False
+
+    marker = object()
+
+    class ProbeInputs(ModelInputs):
+        def global_value(self, ex, g):
+            if g.name in directions:
+                return self.unavailable_value(fx_resolve_type(g.type, self.program), g.name, marker)
+            return super().global_value(ex, g)
+
+    prior = set(bpy.data.node_groups)
+    tree = bpy.data.node_groups.new("NineSync deformation preview", "GeometryNodeTree")
+    # LoopGetIndex needs an attribute namespace even in a disposable graph.
+    tree["ninesync_fx_token"] = "preview"
+    try:
+        backend = MmeGeoBackend(tree)
+        backend.compact_layout = True
+        backend.vector_arithmetic = backend.use_shared_groups = False
+        backend.resolved_intrinsic = resolved_intrinsic
+        env = ProbeInputs(analysis, backend, obj, scene, material, image, {}, units, None)
+        _geometry(backend, env, analysis)
+        return any(value is marker and key in backend.inputs for key, value in env.unavailable.items())
+    except FxUnsupported:
+        # An unsupported graph cannot establish a light dependency. Apply reports the actual error.
+        return False
+    finally:
+        bpy.data.node_groups.remove(tree)
+        discard_groups(set(bpy.data.node_groups) - prior)
 
 
 def compile_core(tree, target, analysis, obj, scene, material, image, bindings, units, light,

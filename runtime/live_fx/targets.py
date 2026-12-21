@@ -20,7 +20,10 @@ from .compiler import (
     bind_light_attribute, light_inputs,
     compile_core, has_sphere_map, is_mmd_material, remove_light_attribute, validate_base_image,
 )
-from .controllers import binding_diagnostics, retarget as retarget_core, saved_bindings
+from .controllers import (
+    accessory_attributes, bind_accessory_attributes, binding_diagnostics, remove_accessory_attributes,
+    retarget as retarget_core, saved_bindings,
+)
 from .images import batch_signatures, discard_unused, views_current
 from .material_morphs import signature as morph_signature, diagnostics as morph_diagnostics
 from .material_templates import MaterialTemplate, template_inputs
@@ -391,6 +394,32 @@ def material_batch():
         discard_unused()
 
 
+def _deformation_source(obj, image):
+    original = None
+    used_slots = {polygon.material_index for polygon in obj.data.polygons}
+    sources = {obj.material_slots[index].material for index in used_slots
+               if index < len(obj.material_slots) and obj.material_slots[index].material}
+    sources = {material.get(ORIGINAL, material) for material in sources}
+    if len(sources) == 1:
+        original = next(iter(sources))
+        image = _source_image(original, image)
+    return original, image
+
+
+def deformation_requires_sun(path, meshes, scene, units):
+    from .compiler import deformation_uses_sun
+
+    for mesh in meshes:
+        material, image = _deformation_source(mesh, None)
+        flags = None if material is None else {
+            "UseTexture": image is not None, "UseSphereMap": has_sphere_map(material),
+            "UseToon": is_mmd_material(material)}
+        facts = analyze(path, material_flags=flags, destination=DEFORM)
+        if deformation_uses_sun(facts, mesh, scene, material, image, units):
+            return True
+    return False
+
+
 @edits()
 @group_batch()
 def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, image=None, light=None,
@@ -423,13 +452,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
         wrapper = existing.node_tree if existing else None
         image = _source_image(original, image)
     elif target == DEFORM:
-        used_slots = {polygon.material_index for polygon in obj.data.polygons}
-        sources = {obj.material_slots[index].material for index in used_slots
-                   if index < len(obj.material_slots) and obj.material_slots[index].material}
-        sources = {material.get(ORIGINAL, material) for material in sources}
-        if len(sources) == 1:
-            original = next(iter(sources))
-            image = _source_image(original, image)
+        original, image = _deformation_source(obj, image)
         existing = _deformer(obj)
         wrapper = existing.node_group if existing else None
         if existing and modifier_index is not None and obj.modifiers.find(existing.name) != modifier_index:
@@ -481,6 +504,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
     old_vertex = old.get(VERTEX_CORE) if old else None
     old_attributes = {old[name] for name in LIGHT_ATTRIBUTES if name in old} if old else set()
     old_light = old.get("ninesync_fx_light") if old else None
+    old_controls = accessory_attributes(old) if old and target == MATERIAL else set()
+    new_controls = set()
     bound_attributes = set()
     vertex_wrapper = vertex_group_node = None
     if old_vertex:
@@ -527,7 +552,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                        and len(obj.data.vertices) * facts.loops[0][1] >= 1_000_000
                        and not vertex_modifier and modifier_index in (None, len(obj.modifiers))
                        and (existing is None or existing == obj.modifiers[-1]))
-    profile = (PROFILE, "translated-instances") if allow_instances else PROFILE
+    profile = (PROFILE, "rigid-instances-v2") if allow_instances else PROFILE
     signature = digest([profile, bpy.app.version, scene.camera.data.type if scene.camera else None,
                         facts.signature, facts.technique.name, pass_type, flags, sphere_mode, source_images,
                         pass_context.signature if pass_context else None,
@@ -535,7 +560,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                         target, slot if target == MATERIAL else 0,
                         units, tuple(layer.name for layer in obj.data.uv_layers), colors.name if colors else ""])
     if old and old.get(SIGNATURE) == signature and not force_rebuild and not bindings:
-        messages = binding_diagnostics(old, scene, include_stored=False)
+        messages = binding_diagnostics(old, scene, include_stored=False, obj=obj)
         if old_vertex:
             messages += binding_diagnostics(old_vertex, scene, include_stored=False)
         if (old.get("ninesync_fx_scene") == scene
@@ -652,6 +677,8 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
                 else:
                     del core[attribute]
         if target == MATERIAL:
+            if not pass_context:
+                bind_accessory_attributes(obj, core, scene, new_controls)
             samplers = material_layout.prepare(core, original, image)
             if not template:
                 core[LIGHT_INPUTS] = " ".join(sorted(light_inputs(core, vertex)))
@@ -704,9 +731,11 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
             uninstall_vertex(obj, token)
         if old_vertex:
             _free(bpy.data.node_groups, old_vertex)
+        remove_accessory_attributes(obj, old_controls)
         for key in old_attributes - bound_attributes:
             remove_light_attribute(obj, key)
     except Exception:
+        remove_accessory_attributes(obj, new_controls)
         for key in bound_attributes - old_attributes:
             remove_light_attribute(obj, key)
         for key in bound_attributes & old_attributes:
@@ -739,7 +768,7 @@ def apply(obj, path, target, *, scene=None, slot=0, bindings=None, units=1.0, im
 def inspect_bindings(obj, target, *, slot=0, scene=None):
     _destination, wrapper, token = _current(obj, target, slot)
     core = _core_node(wrapper, token).node_tree
-    result = binding_diagnostics(core, scene or bpy.context.scene)
+    result = binding_diagnostics(core, scene or bpy.context.scene, obj=obj)
     result += morph_diagnostics(core)
     if core.get(VERTEX_CORE):
         result += binding_diagnostics(core[VERTEX_CORE], scene or bpy.context.scene)
@@ -826,6 +855,7 @@ def remove_materials(obj, slots, *, scene=None):
     for material in materials:
         material_scenes.forget_inputs(obj, material)
     for core in cores:
+        remove_accessory_attributes(obj, accessory_attributes(core))
         for attribute in LIGHT_ATTRIBUTES:
             remove_light_attribute(obj, core.get(attribute))
     # Release owners before their dependencies. Shared helpers and images

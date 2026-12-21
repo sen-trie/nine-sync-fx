@@ -40,6 +40,47 @@ def check_control_groups():
     print("PASS controller discovery after binding, replacement, rename and edit")
 
 
+def check_accessory_attributes():
+    scene = bpy.context.scene
+    obj = bpy.context.object
+    group = bpy.data.node_groups.new("Accessory inputs", "ShaderNodeTree")
+    source = bpy.data.objects.new("Fill.x", None)
+    other = bpy.data.objects.new("Other.x", None)
+    for control in (source, other):
+        scene.collection.objects.link(control)
+    source.location = (1, 2, 3)
+    other.location = (4, 5, 6)
+    group["ninesync_fx_units"] = 0.5
+    group[controllers.CONTROL_REF + "fill"] = source
+    nodes = [group.nodes.new("ShaderNodeValue") for _ in range(3)]
+    consumer = group.nodes.new("ShaderNodeCombineXYZ")
+    for i, node in enumerate(nodes):
+        wire(node.outputs[0], DriverSource(source, axis="XYZ"[i]))
+        group.links.new(node.outputs[0], consumer.inputs[i])
+    controllers.store_controls(group, [["fill", source.name, "XYZ", 3, [n.name for n in nodes], "f", [3]]])
+    keys = set()
+    controllers.bind_accessory_attributes(obj, group, scene, keys)
+    assert len(keys) == 3 and keys == controllers.accessory_attributes(group)
+    assert not group.animation_data or not group.animation_data.drivers
+    assert not controllers.binding_diagnostics(group, scene, obj=obj)
+
+    def values():
+        bpy.context.view_layer.update()
+        return tuple(obj[s.links[0].from_node.attribute_name] for s in consumer.inputs)
+
+    assert values() == (2, 6, 4)
+    source.location.x = -2
+    assert values() == (-4, 6, 4)
+    controllers.retarget(group, scene, obj, source.name, other)
+    assert values() == (8, 12, 10)
+    controllers.remove_accessory_attributes(obj, keys)
+    assert not keys.intersection(obj.keys())
+    assert not any("nsfx_ctrl_" in f.data_path for f in obj.animation_data.drivers)
+    bpy.data.node_groups.remove(group)
+    for control in (source, other):
+        bpy.data.objects.remove(control, do_unlink=True)
+
+
 def check_colors():
     obj = bpy.data.objects.new("Light test", bpy.data.meshes.new("Light mesh"))
     bpy.context.scene.collection.objects.link(obj)
@@ -138,6 +179,7 @@ if __name__ == "__main__":
         bpy.types.Material.mmd_material = bpy.props.PointerProperty(type=MaterialInputs)
     try:
         check_control_groups()
+        check_accessory_attributes()
         run()
         check_colors()
     finally:

@@ -10,9 +10,9 @@ from unittest.mock import MagicMock, patch
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from live_helpers import MATERIAL, TOON, add_empty, make_model, set_scene
+from live_helpers import MATERIAL, TOON, WAVE, add_empty, make_model, set_scene
 import ninesync_fx
-from ninesync_fx.runtime.live_fx.targets import CORE_NODE, SOURCE, remove_materials
+from ninesync_fx.runtime.live_fx.targets import CORE_NODE, DEFORM, SOURCE, TOKEN, remove, remove_materials
 from ninesync_fx.ui.operators.apply_effect import NINESYNC_FX_OT_apply_effect, material_supports_light_object
 from ninesync_fx.ui.panels import fx_materials
 
@@ -94,6 +94,30 @@ def check_multi_mesh():
         for obj in pair:
             remove_materials(obj, [1])
             assert obj.material_slots[1].material == original[1] and obj.material_slots[1].link == "DATA"
+    deform = dict(target=DEFORM, object_scope="SELECTED", picker_meshes=json.dumps(targets))
+    sibling.select_set(False)
+    try:
+        bpy.ops.ninesync_fx.apply_effect(filepath=str(WAVE), **deform)
+    except RuntimeError as error:
+        assert "selected meshes changed" in str(error), error
+    else:
+        raise AssertionError("Stale deformation selection accepted")
+    sibling.select_set(True)
+
+    def deformers(obj):
+        return [m for m in obj.modifiers if m.type == "NODES" and m.node_group.get(TOKEN)]
+
+    assert not any(deformers(o) for o in pair)
+    assert bpy.ops.ninesync_fx.apply_effect(filepath=str(WAVE), **dict(deform, object_scope="ACTIVE")) == {"FINISHED"}
+    assert len(deformers(mesh)) == 1 and not deformers(sibling)
+    remove(mesh, DEFORM)
+    assert bpy.ops.ninesync_fx.apply_effect(filepath=str(WAVE), **deform) == {"FINISHED"}
+    assert all(len(deformers(o)) == 1 for o in pair)
+    assert deformers(mesh)[0].node_group != deformers(sibling)[0].node_group
+    for o in pair:
+        assert [slot.material for slot in o.material_slots] == list(original)
+        remove(o, DEFORM)
+    print("PASS Multi-mesh and active-only deformation preserve materials", flush=True)
     print("PASS U-02 Multi-mesh picker, stale selection, independent shader swap and removal", flush=True)
 
 

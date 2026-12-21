@@ -18,7 +18,8 @@ from ...runtime.live_fx.material_morphs import model_root
 from ...runtime.live_fx.targets import AUTO, ORIGINAL, _source_image, apply, material_batch, remove, retarget
 from ...runtime.live_fx.render_policy import require_live_effect
 from ...runtime.progress import mme_progress_begin, mme_progress_end, mme_progress_step, mme_progress_within
-from .model_effect_setup import EffectSetup, NineSyncFXMaterialChoice, TRANSIENT, requires_sun
+from .model_effect_setup import EffectSetup, NineSyncFXMaterialChoice, TRANSIENT
+from ...runtime.live_fx.targets import deformation_requires_sun
 
 
 _TARGETS = (
@@ -96,10 +97,39 @@ def automatic_destination(obj, path, slots, pass_type=None):
     raise FxUnsupported(" ".join(candidates[0].problems) or "No supported FX destination for this mesh.")
 
 
+def selected_meshes(context):
+    return [o for o in context.selected_objects
+            if o.type == "MESH" and o.mode == "OBJECT" and not o.library and not o.override_library]
+
+
 class _EffectMesh:
     @classmethod
     def poll(cls, context):
         return context.object is not None and context.object.type == "MESH" and context.object.mode == "OBJECT"
+
+
+def run_after_popup(context, operator, options, error_title):
+    window = context.window
+
+    def apply_after_popup():
+        with bpy.context.temp_override(window=window):
+            try:
+                operator("EXEC_DEFAULT", **options)
+            except RuntimeError as error:
+                # A timer has no invoking UI to display the operator's reports.
+                messages = str(error).strip().splitlines()
+
+                def draw_error(menu, context):
+                    for message in messages:
+                        for line in wrap(message.removeprefix("Error: "), width=85):
+                            menu.layout.label(text=line)
+
+                bpy.context.window_manager.popup_menu(
+                    draw_error, title=error_title, icon="ERROR")
+
+    # Import and compilation can redraw the window. Let Blender close the popup first.
+    bpy.app.timers.register(apply_after_popup)
+    return {"CANCELLED"}
 
 
 class ModelEffectOptions(EffectSetup):
@@ -123,6 +153,23 @@ class ModelEffectOptions(EffectSetup):
         if not self.properties.is_property_set("material_scope") and self.slot == -1:
             self.material_scope = "ALL"
         return super().invoke(context, event)
+
+    def confirmation_header(self, text):
+        title = self.layout.row()
+        title.emboss = "NONE"
+        title.label(text=text)
+        self.layout.separator(type="LINE")
+
+    def confirmation_buttons(self, text, *, enabled=True):
+        self.layout.separator()
+        buttons = self.layout.row(align=True)
+        buttons.operator_context = "EXEC_DEFAULT"
+        # A default button makes Blender anchor the entire popup to its footer.
+        buttons.template_popup_confirm(NINESYNC_FX_OT_cancel_material_confirmation.bl_idname,
+                                       text="Cancel", cancel_text="", cancel_default=True)
+        action = buttons.row(align=True)
+        action.enabled = enabled
+        return action.template_popup_confirm(self.bl_idname, text=text, cancel_text="", cancel_default=True)
 
     def selected_pass(self):
         return None if self.material_pass == "auto" else self.material_pass
@@ -255,14 +302,14 @@ def _visible_choices(props):
 
 class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, ImportHelper, _EffectMesh):
     bl_idname = "ninesync_fx.apply_effect"
-    bl_label = "Apply Effect to Selected Meshes"
-    bl_description = "Apply a material effect to one or more meshes, or deform the active mesh"
+    bl_label = "Apply MME Effect"
+    bl_description = "Apply a material effect to one or more meshes, or deform the selected meshes"
     bl_options = {"REGISTER", "UNDO"}
 
     filename_ext = ".fx"
     check_extension = False
     filter_glob: StringProperty(default="*.fx", options={"HIDDEN"})
-    target: EnumProperty(items=(*_TARGETS, (AUTO, "Automatic", "Choose the FX destination")), default=AUTO)
+    target: EnumProperty(name="Destination", items=_TARGETS, default=MATERIAL, options={"SKIP_SAVE"})
     units: FloatProperty(name="Scale", default=0.08, min=0.000001, precision=4)
     create_sun: BoolProperty(name="Create Sun", description="Add a Sun for this effect if the scene has none",
                              default=True, options={"SKIP_SAVE"})
@@ -282,8 +329,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     camera_notice: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     object_scope: EnumProperty(name="Meshes", items=(
-        ("ACTIVE", "Active Mesh", "Apply materials to the active mesh only"),
-        ("SELECTED", "Selected Meshes", "Apply materials to each selected editable mesh"),
+        ("ACTIVE", "Active Mesh", "Apply the effect to the active mesh only"),
+        ("SELECTED", "Selected Meshes", "Apply the effect to each selected editable mesh"),
     ), default="ACTIVE", options={"SKIP_SAVE"})
     picker_meshes: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_slots: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -337,10 +384,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     @staticmethod
     def mesh_selection(context):
         active = context.object
-        others = [o for o in context.view_layer.objects if o != active and o.type == "MESH"
-                  and o.select_get(view_layer=context.view_layer)
-                  and o.mode == "OBJECT" and not o.library and not o.override_library]
-        return [[o.name, o.session_uid] for o in [active, *sorted(others, key=lambda o: o.name)]]
+        meshes = sorted(selected_meshes(context), key=lambda o: (o != active, o.name))
+        return [[o.name, o.session_uid] for o in meshes]
 
     def mesh_names(self, context):
         meshes = json.loads(self.picker_meshes) if self.picker_meshes else self.mesh_selection(context)
@@ -349,17 +394,44 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
     def draw_meshes(self, context):
         meshes = self.mesh_names(context)
         column = self.layout.column(align=True)
-        column.label(text=f"Material targets ({len(meshes)})")
+        column.label(text=f"Target Meshes ({len(meshes)})")
         for name, _uid in meshes:
             column.label(text=name, icon="MESH_DATA", translate=False)
 
-    def material_targets(self, context):
+    def target_meshes(self, context):
         expected = self.mesh_names(context)
         current = self.mesh_selection(context)
-        if expected != (current if self.object_scope == "SELECTED" else current[:1]):
+        if self.object_scope == "ACTIVE":
+            current = current[:1]
+        if not current or current[0][0] != context.object.name or expected != current:
             raise FxUnsupported("The selected meshes changed. Apply the effect again.")
-        objects = (context.scene.objects[name] for name, _uid in expected)
-        return [(obj, self.selected_slots(obj)) for obj in objects]
+        return [context.scene.objects[name] for name, _uid in expected]
+
+    def apply_deformations(self, context, meshes, path, light):
+        bindings = self.controller_objects(context.scene)
+        warnings = set()
+        failures = []
+        owns_progress = mme_progress_begin(context, f"Applying {Path(path).name}", len(meshes))
+        try:
+            for index, mesh in enumerate(meshes):
+                if owns_progress:
+                    mme_progress_step(index, mesh.name)
+                try:
+                    result = apply(mesh, path, DEFORM, scene=context.scene, units=self.units,
+                                   light=light, bindings=bindings, force_rebuild=self.force_rebuild)
+                    warnings.update(result.warnings)
+                except (FxError, OSError, RuntimeError, ValueError) as error:
+                    failures.append(f"{mesh.name}: {error}")
+        finally:
+            if owns_progress:
+                mme_progress_end()
+        count = len(meshes) - len(failures)
+        for warning in sorted(warnings):
+            self.report({"WARNING"}, warning)
+        for failure in failures:
+            self.report({"WARNING" if count else "ERROR"}, failure)
+        self.report({"INFO" if count else "ERROR"}, f"Applied deformation to {count} of {len(meshes)} meshes.")
+        return {"FINISHED"} if count else {"CANCELLED"}
 
     @staticmethod
     def slot_signature(plan):
@@ -374,6 +446,9 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
 
     def invoke(self, context, event):
         meshes = self.mesh_selection(context)
+        if not meshes or meshes[0][0] != context.object.name:
+            self.report({"ERROR"}, "Select an editable mesh as the active object.")
+            return {"CANCELLED"}
         self.picker_meshes = json.dumps(meshes)
         if not self.properties.is_property_set("object_scope"):
             self.object_scope = "SELECTED" if len(meshes) > 1 else "ACTIVE"
@@ -386,11 +461,8 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
         if self.confirmed_destination:
             path = Path(self.filepath).name
             destination = self.confirmed_destination
+            self.confirmation_header("Apply Material Effect" if destination == MATERIAL else "Apply Mesh Deformation")
             if destination == MATERIAL:
-                title = self.layout.row()
-                title.emboss = "NONE"
-                title.label(text="Apply MME Effect")
-                self.layout.separator(type="LINE")
                 self.layout.label(text=path, icon="SHADERFX", translate=False)
             elif destination == DEFORM:
                 self.layout.label(text=f"{path} will add mesh deformation.")
@@ -406,7 +478,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                     if not self.toon_image:
                         box.prop(self, "toon_file")
             else:
-                self.layout.label(text=self.confirmed_object, icon="OBJECT_DATA")
+                self.draw_meshes(context)
             if self.camera_notice and context.scene.camera is None:
                 notice = self.layout.column(align=True)
                 notice.alert = True
@@ -417,27 +489,23 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             if self.needs_sun and not self.light and first_sun(context.scene) is None:
                 self.layout.prop(self, "create_sun")
             self.draw_setup(self.layout, context.scene)
-            if destination == MATERIAL:
-                self.draw_material_confirmation()
+            self.draw_effect_confirmation(destination)
             return
-        if self.target in (AUTO, MATERIAL):
-            self.layout.prop(self, "object_scope")
-            self.draw_meshes(context)
-            if self.target == AUTO:
-                self.layout.label(text="Deformation uses the active mesh only.")
+        if self.target == DEFORM:
+            self.layout.label(text="Apply Mesh Deformation")
+            self.layout.label(text="Keeps existing materials.")
+        else:
+            self.layout.label(text="Apply Material Effect")
+        self.layout.prop(self, "object_scope")
+        self.draw_meshes(context)
         self.layout.prop(self, "units")
 
-    def draw_material_confirmation(self):
-        self.layout.separator()
-        buttons = self.layout.row(align=True)
-        buttons.operator_context = "EXEC_DEFAULT"
-        # Draw each action separately to control the order on Windows as well.
-        buttons.template_popup_confirm(NINESYNC_FX_OT_cancel_material_confirmation.bl_idname,
-                                       text="Cancel", cancel_text="", cancel_default=True)
-        count = sum(item.selected for item in self.choices)
-        action = buttons.row(align=True)
-        action.enabled = count > 0
-        confirm = action.template_popup_confirm(self.bl_idname, text=f"Apply Effect ({count})", cancel_text="")
+    def draw_effect_confirmation(self, destination):
+        if destination == MATERIAL:
+            count = sum(item.selected for item in self.choices)
+            confirm = self.confirmation_buttons(f"Apply Effect ({count})", enabled=count > 0)
+        else:
+            confirm = self.confirmation_buttons("Apply Deformation")
         confirm.submit_material_dialog = True
         options = self.material_confirmation_options()
         for choice in options.pop("choices"):
@@ -453,7 +521,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
 
     def material_confirmation_options(self):
         options = {field: getattr(self, field) for field in (
-            "filepath", "units", "light", "slot", "material_scope", "material_pass", "force_rebuild", "confirmed_destination",
+            "filepath", "target", "units", "light", "slot", "material_scope", "material_pass", "force_rebuild", "confirmed_destination",
             "confirmed_object", "confirmed_slot", "object_scope", "picker_meshes", "confirmed_slots",
             "confirmation_deadline", "create_material_sun",
             "toon_notice", "toon_image", "toon_file",
@@ -470,37 +538,15 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             early_click = self.file_confirmation_pending()
             options = self.material_confirmation_options()
             options["reopen_material_dialog"] = early_click
-            window = context.window
-
-            def apply_after_popup():
-                with bpy.context.temp_override(window=window):
-                    try:
-                        bpy.ops.ninesync_fx.apply_effect("EXEC_DEFAULT", **options)
-                    except RuntimeError as error:
-                        # A timer has no invoking UI to display the operator's reports.
-                        messages = str(error).strip().splitlines()
-
-                        def draw_error(menu, context):
-                            for message in messages:
-                                for line in wrap(message.removeprefix("Error: "), width=85):
-                                    menu.layout.label(text=line)
-
-                        bpy.context.window_manager.popup_menu(
-                            draw_error, title="Could not apply " + Path(options["filepath"]).name, icon="ERROR")
-
-            # Compilation can redraw the window. Let Blender close the popup first.
-            bpy.app.timers.register(apply_after_popup)
-            return {"CANCELLED"}
+            return run_after_popup(context, bpy.ops.ninesync_fx.apply_effect, options,
+                                   "Could not apply " + Path(self.filepath).name)
         obj = context.object
         path = bpy.path.abspath(self.filepath)
         confirmed = bool(self.confirmed_destination)
         if confirmed and (self.reopen_material_dialog or self.file_confirmation_pending()):
             self.reopen_material_dialog = False
-            return self.invoke_file_confirmation(context, title="Apply MME Effect",
-                                                 confirm_text="Apply Effect", width=480, from_browser=False,
-                                                 custom_buttons=self.confirmed_destination == MATERIAL)
+            return self.invoke_file_confirmation(context, width=480, from_browser=False)
         try:
-            plan = None
             if confirmed:
                 if obj.name != self.confirmed_object or (self.confirmed_slot >= 0
                         and obj.active_material_index != self.confirmed_slot):
@@ -509,22 +555,9 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.confirmed_destination = ""
             else:
                 destination = self.target
-                if not self.preview and destination == AUTO:
-                    plan = self.material_targets(context)
-                    # The active slot can be empty or excluded by a subset
-                    # while a different selected mesh has a material match.
-                    if len(plan) > 1 and any(
-                            MATERIAL in _material_analysis(mesh, path, index, self.selected_pass())[0].targets
-                            for mesh, indices in plan for index in indices
-                            if 0 <= index < len(mesh.material_slots) and mesh.material_slots[index].material):
-                        destination = MATERIAL
-                    else:
-                        destination = automatic_destination(obj, path, self.selected_slots(obj), self.selected_pass())
             show_confirmation = not confirmed and not bpy.app.background and not self.preview
-            if destination != MATERIAL:
-                plan = []
-            elif plan is None:
-                plan = self.material_targets(context)
+            meshes = self.target_meshes(context)
+            plan = [(mesh, self.selected_slots(mesh)) for mesh in meshes] if destination == MATERIAL else []
             if confirmed and self.confirmed_slots and self.slot_signature(plan) != self.confirmed_slots:
                 raise FxUnsupported("The target material slots changed. Apply the effect again.")
             if confirmed and destination == MATERIAL and self.choices:
@@ -539,7 +572,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.prepare_choices(context, plan)
                 # Snapshot all populated slots, including initially unchecked choices.
                 self.material_scope = "ALL"
-                plan = self.material_targets(context)
+                plan = [(mesh, self.selected_slots(mesh)) for mesh in meshes]
             material_light = (
                 destination == MATERIAL and not self.preview and not self.light
                 and (show_confirmation or self.create_material_sun) and any(
@@ -552,13 +585,14 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
                 self.camera_notice = not context.scene.camera and any(
                     material_camera_inputs(mesh, path, slots, self.selected_pass()) for mesh, slots in plan)
                 self.prepare_effect_setup(context, path)
-                self.needs_sun = requires_sun(path, destination)
+                self.needs_sun = (
+                    destination == DEFORM and not self.light and first_sun(context.scene) is None
+                    and deformation_requires_sun(path, meshes, context.scene, self.units)
+                )
                 self.confirmed_destination = destination
                 self.confirmed_object = obj.name
-                self.confirmed_slot = obj.active_material_index if self.material_scope == "ACTIVE" else -1
-                return self.invoke_file_confirmation(context, title="Apply MME Effect",
-                                                     confirm_text="Apply Effect", width=480,
-                                                     custom_buttons=destination == MATERIAL)
+                self.confirmed_slot = obj.active_material_index if destination == MATERIAL and self.material_scope == "ACTIVE" else -1
+                return self.invoke_file_confirmation(context, width=480)
         except (FxError, OSError, RuntimeError, ValueError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -566,8 +600,18 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
         if needs_sun and not self.create_sun:
             self.report({"ERROR"}, "This shader requires a Sun for its vertex deformation.")
             return {"CANCELLED"}
+        def apply_targets(sun=None):
+            if destination == DEFORM and len(meshes) > 1 and not self.preview:
+                light = sun or context.scene.objects.get(self.light)
+                if self.light and light is None:
+                    self.report({"ERROR"}, f"Light direction source {self.light!r} is outside this scene.")
+                    return {"CANCELLED"}
+                return self.apply_deformations(context, meshes, path, light or first_sun(context.scene))
+            return self.apply_effect(context, obj, path, self.units, destination=destination,
+                                     light_object=sun, material_plan=plan)
+
         if not (needs_sun or (material_light and self.create_material_sun)):
-            return self.apply_effect(context, obj, path, self.units, destination=destination, material_plan=plan)
+            return apply_targets()
 
         data = bpy.data.lights.new("MME Sun", "SUN")
         sun = bpy.data.objects.new("MME Sun", data)
@@ -576,8 +620,7 @@ class NINESYNC_FX_OT_apply_effect(bpy.types.Operator, ModelEffectOptions, Import
             context.scene.collection.objects.link(sun)
             sun.rotation_euler = Vector(DEFAULT_LIGHT_DIRECTION).to_track_quat("-Z", "Y").to_euler()
             context.view_layer.update()
-            result = self.apply_effect(context, obj, path, self.units, destination=destination, light_object=sun,
-                                       material_plan=plan)
+            result = apply_targets(sun)
             return result
         finally:
             if "FINISHED" not in result:

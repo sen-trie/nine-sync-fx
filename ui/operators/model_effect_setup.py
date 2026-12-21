@@ -7,9 +7,7 @@ from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringPrope
 
 from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
-from ...fx.params import fx_vs_globals
 from ...fx.semantics import fx_classify_global
-from ...runtime.live_fx.analysis import DEFORM, analyze
 from ...runtime.live_fx.material_morphs import model_root
 
 
@@ -57,19 +55,6 @@ def matching_model(context, model):
     return next(iter(selected)) if len(selected) == 1 else matches[0] if len(matches) == 1 else None
 
 
-def requires_sun(path, destination):
-    # Material effects supply the MME fallback light.
-    if destination != DEFORM:
-        return False
-    facts = analyze(path, destination=DEFORM)
-    if not facts.shader_pass:
-        return False
-    used = fx_vs_globals(facts.program, [facts.shader_pass], stages=("vs",))
-    return any(name in used and (ref := fx_classify_global(declaration, facts.program))
-               and ref[:2] == ("direction", "light")
-               for name, declaration in facts.program.globals.items())
-
-
 class NineSyncFXSetupBinding(bpy.types.PropertyGroup):
     object: StringProperty()
 
@@ -91,16 +76,11 @@ class EffectSetup:
     def file_confirmation_pending(self):
         return bool(self.confirmation_deadline) and monotonic() < float(self.confirmation_deadline)
 
-    def invoke_file_confirmation(self, context, *, title, confirm_text, width, from_browser=True,
-                                 custom_buttons=False):
+    def invoke_file_confirmation(self, context, *, width, from_browser=True):
         if from_browser:
             delay = context.preferences.inputs.mouse_double_click_time / 1000.0
             self.confirmation_deadline = str(monotonic() + delay)
-        if custom_buttons:
-            return context.window_manager.invoke_popup(self, width=width)
-        return context.window_manager.invoke_props_dialog(
-            self, title=title, confirm_text=confirm_text, width=width, cancel_default=True,
-        )
+        return context.window_manager.invoke_popup(self, width=width)
 
     def prepare_effect_setup(self, context, path, excluded=()):
         self.setup_bindings.clear()

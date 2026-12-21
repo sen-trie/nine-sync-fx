@@ -3,6 +3,7 @@ import json
 import os
 
 from ...common.constants import (
+    ACCESSORY_SOURCE_PROP,
     MME_CONTROL_PREFIX,
     MME_MANUAL_BONES_PROP,
     MME_MANUAL_PREFIX,
@@ -19,6 +20,12 @@ from ...common.scene_utils import (
 )
 from ...fx.semantics import fx_classify_global
 from ...nodes.names import mme_prop_name
+
+
+def accessory_self_reference(name, path):
+    """A standalone accessory can refer to its own filename instead of (self)."""
+    filename = str(path).replace('\\', "/").rsplit("/", 1)[-1]
+    return name.lower().endswith((".x", ".vac")) and name.casefold() == filename.casefold()
 
 
 # Maps the effect's CONTROLOBJECT globals to things in the scene: itself, another accessory, a PMM model
@@ -47,7 +54,8 @@ def mme_resolve_controls(program, project, settings, acc, root):
         name, item = source[1], source[2]
         lower = name.lower()
         desc = {"kind": "const", "values": [0.0]}
-        if lower in MME_SELF_NAMES:
+        if lower in MME_SELF_NAMES or (
+                getattr(acc, "standalone", False) and accessory_self_reference(name, acc.path)):
             desc = {"kind": "self", "item": item}
         elif lower.endswith((".x", ".vac")):
             other = accessories.get(lower)
@@ -172,7 +180,10 @@ def mme_apply_manual_controls(root, controls):
         shared["item"] = item
         prop = mme_manual_prop(name)
         if prop not in root:
-            if desc.get("manual"):
+            # Older standalone imports stored filename references as constant zero.
+            if accessory_self_reference(shared.get("source", ""), root.get(ACCESSORY_SOURCE_PROP, "")):
+                controls[name] = {"kind": "self", **shared}
+            elif desc.get("manual"):
                 controls[name] = {"kind": "const", "values": [0.0], **shared}
             continue
         obj = root.get(prop)

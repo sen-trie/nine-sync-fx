@@ -11,7 +11,7 @@ from mathutils import Vector
 from ...common.constants import NINESYNC_CATEGORY
 from ...fx.errors import FxError, FxUnsupported
 from ...fx.loader import fx_parse_file
-from ...runtime.live_fx.analysis import MATERIAL
+from ...runtime.live_fx.analysis import DEFORM, MATERIAL
 from ...runtime.live_fx.compiler import (
     DEFAULT_LIGHT_DIRECTION, LIGHT_INPUTS, LIGHT_VECTOR, LIVE_LIGHT, MANUAL_LIGHT, light_inputs,
 )
@@ -21,6 +21,7 @@ from ...runtime.live_fx.scene_inputs import (
 )
 from ...runtime.live_fx.targets import CORE_NODE, ORIGINAL, OWNER, SOURCE, TOKEN, apply, remove_materials
 from ...runtime.live_fx.vertex import VERTEX_CORE, VERTEX_NODE
+from ..operators.apply_effect import selected_meshes
 
 
 _MMD_PANELS = ("MATERIAL_PT_mmd_tools_material", "MATERIAL_PT_mmd_tools_texture")
@@ -779,7 +780,7 @@ class NINESYNC_FX_OT_remove_material_effect(bpy.types.Operator):
 
 class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
     bl_idname = "NINESYNC_FX_PT_fx_materials"
-    bl_label = "MME Materials"
+    bl_label = "MME Effects"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = NINESYNC_CATEGORY
@@ -793,9 +794,13 @@ class NINESYNC_FX_PT_fx_materials(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
-        row = layout.row()
-        row.operator_context = "INVOKE_DEFAULT"
-        row.operator("ninesync_fx.apply_effect", icon="SHADERFX")
+        meshes = selected_meshes(context)
+        layout.label(text=f"Selected Meshes ({len(meshes)})", icon="MESH_DATA")
+        actions = layout.column()
+        actions.enabled = obj in meshes
+        actions.operator_context = "INVOKE_DEFAULT"
+        actions.operator("ninesync_fx.apply_effect", text="Apply Material Effect", icon="SHADERFX").target = MATERIAL
+        actions.operator("ninesync_fx.apply_effect", text="Apply Mesh Deformation", icon="MOD_DISPLACE").target = DEFORM
         active = obj.active_material_index
         effects = {}
         for index, material, source in _converted_slots(obj):

@@ -39,7 +39,8 @@ from ..hook_entry import (
     report_hook,
 )
 from ..relink import refuse_if_outdated
-from .apply_effect import ModelEffectOptions, _EffectMesh, automatic_destination, default_import_scale
+from .apply_effect import ModelEffectOptions, _EffectMesh, automatic_destination, default_import_scale, run_after_popup
+from ...runtime.inputs.controls_resolve import accessory_self_reference
 from .model_effect_setup import companion_effect, matching_model, shader_controls
 
 
@@ -106,6 +107,8 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
     )
     show_confirmation: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    submit_accessory: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    reopen_accessory: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_path: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmed_effect: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     confirmation_summary: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -129,40 +132,59 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
     def draw(self, context):
         layout = self.layout
         if self.confirmed:
-            if not self.confirmed_path:
-                layout.label(text=f"Import {len(self.files)} accessories.")
-                for line in self.confirmation_summary.splitlines():
-                    layout.label(text=line)
+            self.confirmation_header("Import MMD Accessory")
+            self.draw_accessory_summary(context)
+            # Blender also draws this operator in Adjust Last Operation.
+            if not getattr(self, "_reviewing_accessory", False):
                 return
-            layout.label(text=Path(self.confirmed_path).name, icon="IMPORT")
-            if not self.confirmed_effect:
-                layout.label(text="Import the accessory mesh.")
-                return
-            effect = Path(self.confirmed_effect).name
-            if self.companion_model:
-                if self.companion_mesh:
-                    layout.label(text=f"Import the controller and bind {effect} to {self.companion_model}.")
-                else:
-                    layout.label(text=f"Import {self.companion_model} first, then select its mesh.", icon="INFO")
-                layout.prop_search(self, "companion_mesh", context.scene, "objects")
-                if self.companion_destination == DEFORM:
-                    layout.label(text="Live Geometry Nodes preview in the viewport.")
-                mesh = context.scene.objects.get(self.companion_mesh)
-                if mesh and mesh.type == "MESH":
-                    keys = effect_shape_keys(context.scene, mesh, self.confirmed_effect)
-                    if keys:
-                        bindable = sum(can_bind(key) for key in keys.values())
-                        row = layout.row()
-                        row.enabled = bindable > 0
-                        row.prop(self, "bind_shape_keys")
-                        if bindable < len(keys):
-                            layout.label(text="Existing shape-key animation and drivers are kept.", icon="INFO")
-            else:
-                layout.label(text=f"Import the accessory and apply {effect}.")
-            self.draw_setup(layout, context.scene)
+            confirm = self.confirmation_buttons("Import Accessory")
+            # Popup confirmation executes a fresh operator. Preserve the file
+            # selection, controller edits and original double-click deadline.
+            for key, value in self.as_keywords(ignore=("files", "setup_bindings")).items():
+                setattr(confirm, key, value)
+            confirm.submit_accessory = True
+            for file in self.files:
+                confirm.files.add().name = file.name
+            for binding in self.setup_bindings:
+                item = confirm.setup_bindings.add()
+                item.name, item.object = binding.name, binding.object
             return
         layout.prop(self, "scale")
         layout.prop(self, "use_effect")
+
+    def draw_accessory_summary(self, context):
+        layout = self.layout
+        if not self.confirmed_path:
+            layout.label(text=f"Import {len(self.files)} accessories.")
+            for line in self.confirmation_summary.splitlines():
+                layout.label(text=line)
+            return
+        layout.label(text=Path(self.confirmed_path).name, icon="IMPORT")
+        if not self.confirmed_effect:
+            layout.label(text="Import the accessory mesh.")
+            return
+        effect = Path(self.confirmed_effect).name
+        if self.companion_model:
+            if self.companion_mesh:
+                layout.label(text=f"Import the controller and bind {effect} to {self.companion_model}.")
+            else:
+                layout.label(text=f"Import {self.companion_model} first, then select its mesh.", icon="INFO")
+            layout.prop_search(self, "companion_mesh", context.scene, "objects")
+            if self.companion_destination == DEFORM:
+                layout.label(text="Live Geometry Nodes preview in the viewport.")
+            mesh = context.scene.objects.get(self.companion_mesh)
+            if mesh and mesh.type == "MESH":
+                keys = effect_shape_keys(context.scene, mesh, self.confirmed_effect)
+                if keys:
+                    bindable = sum(can_bind(key) for key in keys.values())
+                    row = layout.row()
+                    row.enabled = bindable > 0
+                    row.prop(self, "bind_shape_keys")
+                    if bindable < len(keys):
+                        layout.label(text="Existing shape-key animation and drivers are kept.", icon="INFO")
+        else:
+            layout.label(text=f"Import the accessory and apply {effect}.")
+        self.draw_setup(layout, context.scene)
 
     def effect_for_accessory(self, context, path, effect_path):
         if not self.use_effect:
@@ -176,8 +198,10 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
     def prepare_confirmation(self, context, paths, effect_path):
         plans = [(path, *self.effect_for_accessory(context, path, effect_path)) for path in paths]
         if len(plans) > 1:
-            if any(model or (source and shader_controls(fx_parse_file(str(source))))
-                   for _, source, model, _ in plans):
+            if any(model or (source and any(
+                    not accessory_self_reference(name, path)
+                    for name in shader_controls(fx_parse_file(str(source)))))
+                   for path, source, model, _ in plans):
                 raise FxUnsupported("Import accessories with controller bindings one at a time.")
             self.confirmed_path = ""
             self.confirmation_summary = "\n".join(
@@ -198,10 +222,14 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
                 elif DEFORM in analyze(source, destination=DEFORM).targets:
                     self.companion_destination = DEFORM
             if source:
-                self.prepare_effect_setup(context, source, (control,))
+                excluded = {control}
+                if not model:
+                    excluded.update(name for name in shader_controls(fx_parse_file(str(source)))
+                                    if accessory_self_reference(name, path))
+                self.prepare_effect_setup(context, source, excluded)
         self.confirmed = True
-        return self.invoke_file_confirmation(context, title="Import MMD Accessory",
-                                             confirm_text="Import Accessory", width=505)
+        self._reviewing_accessory = True
+        return self.invoke_file_confirmation(context, width=505)
 
     def import_with_destination(self, context, path, effect_path, *, model=None, control="",
                                 destination=None):
@@ -272,9 +300,17 @@ class NINESYNC_FX_OT_import_accessory(Operator, ModelEffectOptions, ImportHelper
                 self.report({"ERROR"}, str(error))
                 return {"CANCELLED"}
 
-        if self.confirmed and self.file_confirmation_pending():
-            return self.invoke_file_confirmation(context, title="Import MMD Accessory",
-                                                 confirm_text="Import Accessory", width=505, from_browser=False)
+        if self.submit_accessory:
+            options = self.as_keywords(ignore=("files", "setup_bindings", "submit_accessory"))
+            options["files"] = [{"name": file.name} for file in self.files]
+            options["setup_bindings"] = [{"name": b.name, "object": b.object} for b in self.setup_bindings]
+            options["reopen_accessory"] = self.file_confirmation_pending()
+            return run_after_popup(context, bpy.ops.import_scene.ninesync_fx_accessory, options,
+                                   "Could not import " + Path(self.filepath).name)
+        if self.confirmed and (self.reopen_accessory or self.file_confirmation_pending()):
+            self.reopen_accessory = False
+            self._reviewing_accessory = True
+            return self.invoke_file_confirmation(context, width=505, from_browser=False)
         effect_path = bpy.path.abspath(self.effect_path) if self.effect_path else ""
         paths = [os.path.join(folder, name) for name in names]
         if self.show_confirmation and not self.confirmed and not bpy.app.background and not self.preview:

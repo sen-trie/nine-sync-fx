@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+
+- Improve live FX controller performance and mesh deformation.
+- Revise MME effect and accessory workflows.
+
 ## 0.9.0
 
 - Added accessory import progress in the 3D viewport.

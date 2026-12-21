@@ -1,9 +1,9 @@
-ADDON_VERSION = (0, 9, 0)
+ADDON_VERSION = (0, 9, 1)
 
 bl_info = {
     "name": "NineSync: FX Importer",
     "author": "sentrie",
-    "version": (0, 9, 0),
+    "version": (0, 9, 1),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > NineSync",
     "description": "⑨-Sync FX: import MikuMikuDance accessories (.x) and run their MME effects (.fx) through Geometry Nodes and shader nodes. Works alone or with NineSync: PMM Bridge",
@@ -56,7 +56,6 @@ from .ui.properties import (
 )
 from .ui.operators.accessories import menu_import_accessory
 from .ui.operators.apply_effect import menu_model_effects
-from .ui.operators.library import menu_compositors
 from .ui.panels.fx_materials import (
     register_material_controls, restore_mmd_panels, route_mmd_material_panels, unregister_material_controls,
 )
@@ -135,8 +134,6 @@ def _register_all():
     bpy.types.TOPBAR_MT_file_import.append(menu_import_accessory)
     bpy.types.VIEW3D_MT_object.remove(menu_model_effects)
     bpy.types.VIEW3D_MT_object.append(menu_model_effects)
-    bpy.types.NODE_MT_add.remove(menu_compositors)
-    bpy.types.NODE_MT_add.append(menu_compositors)
     add_on = bpy.context.preferences.addons.get(ADDON_PACKAGE)
     preferences = add_on.preferences if add_on else None
     set_compositor_assets_enabled(getattr(preferences, "show_compositor_groups", True))

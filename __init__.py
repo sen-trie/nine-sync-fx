@@ -3,7 +3,7 @@ ADDON_VERSION = (0, 9, 0)
 bl_info = {
     "name": "NineSync: FX Importer",
     "author": "sentrie",
-    "version": ADDON_VERSION,
+    "version": (0, 9, 0),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > NineSync",
     "description": "⑨-Sync FX: import MikuMikuDance accessories (.x) and run their MME effects (.fx) through Geometry Nodes and shader nodes. Works alone or with NineSync: PMM Bridge",
